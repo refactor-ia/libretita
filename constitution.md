@@ -12,7 +12,7 @@ mandatory: Use Rust for the core, Tauri for the desktop app, and React with the 
 
 ## Conventions
 
-mandatory: Every change starts from an approved issue and is merged by a person. Rationale: agents can write and review, but someone must answer for health software.
+mandatory: Every change starts from an issue approved by the maintainer, or by an agent to whom the maintainer delegated it in writing. Only the maintainer, or an agent the maintainer has authorized, merges it, and only after the full review ran on that exact commit, its evidence is published on the pull request and nothing blocks. The maintainer decides on critical changes, as defined in `AGENTS.md`, before they are merged. The list of critical changes in `AGENTS.md` is part of this rule and changes the same way. Rationale: someone must answer for health software, and anyone must be able to check why a change was accepted.
 
 mandatory: User-facing text must make sense to someone who does not code. Rationale: this project is for people with meters, not only for developers.
 

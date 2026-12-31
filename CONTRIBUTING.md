@@ -4,6 +4,8 @@ You don't need to code to help: run `libretita doctor` with your meter connected
 
 The [roadmap](ROADMAP.md) shows where the project is going.
 
+If you work with an AI agent, point it to [`AGENTS.md`](AGENTS.md).
+
 **Never publish real readings or serial numbers**, yours or anyone else's. Tests use made-up data.
 
 ## Writing a driver
