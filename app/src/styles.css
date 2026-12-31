@@ -43,7 +43,7 @@ html[data-theme="light"] .huge { text-shadow: none; }
 .facts p { display: grid; font-size: 15px; color: var(--text-2); } .facts strong { font-size: 32px; line-height: 1.1; font-weight: 500; letter-spacing: -.03em; color: var(--text); font-variant-numeric: tabular-nums; }
 .facts .switch { margin-left: auto; }
 
-.notebook { width: 100%; max-width: 1280px; margin: 0 auto; padding: var(--space-5) var(--space-6) var(--space-8); display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: var(--space-7); align-items: start; }
+.notebook { width: 100%; max-width: 1480px; margin: 0 auto; padding: var(--space-5) var(--space-6) var(--space-8); display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: var(--space-7); align-items: start; }
 .notebook aside { display: grid; gap: var(--space-3); } .notebook h1 { font-size: 50px; line-height: 1; } .notebook aside > p, .notebook dt { color: var(--text-2); }
 .turn { display: flex; gap: var(--space-1); } .turn button { width: 48px; height: 48px; border-radius: 50%; font-size: 20px; background: var(--background-3); transition: background var(--duration-hover); } .turn button:disabled { opacity: .35; cursor: default; }
 .notebook dl { display: grid; gap: var(--space-3); margin-top: var(--space-2); } .notebook dd { margin: 0; font-size: 40px; line-height: 1.1; font-weight: 500; letter-spacing: -.04em; } .notebook dd small { margin-left: 8px; font-size: 16px; font-weight: 400; letter-spacing: 0; color: var(--text-2); }
@@ -51,8 +51,8 @@ html[data-theme="light"] .huge { text-shadow: none; }
 html[data-theme="light"] .page { --paper: var(--light-100); }
 .page table { width: 100%; border-collapse: collapse; } .page th { padding: 12px 8px; text-align: left; font-weight: 400; color: var(--text-2); white-space: nowrap; }
 .page tbody th b { display: block; font-size: 19px; line-height: 1.25; font-weight: 500; color: var(--text); }
-.page tbody tr { height: 78px; border-top: 1px solid color-mix(in srgb, var(--brand-500) 45%, transparent); animation: reveal var(--duration-reveal) var(--ease-out-expo) both; }
-.page td { padding: 6px 8px; } .page td span { display: flex; align-items: baseline; gap: 8px; } .page td strong { font-size: 32px; line-height: 1.2; font-weight: 500; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.page tbody tr { height: clamp(78px, 9vh, 150px); border-top: 1px solid color-mix(in srgb, var(--brand-500) 45%, transparent); animation: reveal var(--duration-reveal) var(--ease-out-expo) both; }
+.page td { padding: 6px 8px; } .page td span { display: flex; align-items: baseline; gap: 8px; } .page td strong { font-size: clamp(30px, 2.7vh, 42px); line-height: 1.2; font-weight: 500; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
 .page time { font: 400 13px var(--font-mono); color: var(--text-2); } .page i { font-style: normal; font-size: 15px; color: var(--text-2); white-space: nowrap; }
 
 .welcome { max-width: 760px; padding: 12vh var(--space-6); display: grid; gap: var(--space-4); font-size: 20px; }
@@ -69,9 +69,23 @@ form { display: grid; gap: var(--space-1); justify-items: start; width: 100%; fo
   .main:hover, .second:hover { background: var(--button-background-hover); color: var(--button-text-hover); transform: translateY(-2px); box-shadow: var(--glow-sm); }
   .quiet:hover, .switch button:hover { color: var(--text); } .switch [aria-pressed="true"]:hover { color: var(--brand-text); } .turn button:hover:not(:disabled) { background: var(--brand-500); color: var(--brand-text); }
 }
+/* Not enough room beside the page: the summary goes on top. */
+@media screen and (max-width: 1240px) {
+  .notebook { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .notebook aside { grid-template-columns: 1fr auto; align-items: center; } .notebook aside > p { grid-row: 2; } .turn { grid-area: 1 / 2 / 3; }
+  .notebook dl { grid-column: 1 / -1; grid-template-columns: repeat(3, 1fr); }
+}
+/* Too narrow for columns: each day lists only what was measured. */
+@media screen and (max-width: 860px) {
+  .page { padding: 4px 18px 12px 70px; } .page table, .page tbody, .page tr, .page tbody th { display: block; } .page thead, .page td.nothing { display: none; }
+  .page tbody tr { height: auto; padding: 14px 0; } .page tbody tr:first-child { border-top: 0; } .page tbody th, .page td { padding: 0; }
+  .page tbody th b { display: inline; margin-right: 10px; } .page tr.nothing th::after { content: " · sin medir"; }
+  .page td { display: flex; gap: 12px; margin-top: 8px; } .page td::before { content: attr(data-moment); flex: none; width: 96px; padding-top: 9px; color: var(--text-2); font-size: 15px; } .page td span { display: inline-flex; margin-right: 18px; }
+  .page td { flex-wrap: wrap; }
+}
 @media (max-width: 900px) {
   header, .now, .facts, .notices, .notebook, .welcome, .backup { padding-left: var(--space-3); padding-right: var(--space-3); }
-  .notebook { grid-template-columns: 1fr; gap: var(--space-4); } .facts { gap: var(--space-3) 28px; } .facts .switch { margin-left: 0; } .switch button { padding: 0 13px; }
+  .facts { gap: var(--space-3) 28px; } .facts .switch { margin-left: 0; } .switch button { padding: 0 13px; }
 }
 @media print {
   :root, html[data-theme] { --text: #0b0714; --text-2: #444; --background: #fff; --background-2: #fff; } body::before, header, .notices, .turn { display: none; }

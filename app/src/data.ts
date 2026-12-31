@@ -32,8 +32,8 @@ export function example(): Reading[] {
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const readings: Reading[] = [];
   for (let day = 0; day < 90; day++) {
-    for (const [hour, base] of [[7, 98], [13, 128], [17, 108], [21, 134]]) {
-      if (random() < 0.3) continue;
+    for (const [hour, base] of [[5, 92], [7, 98], [9, 131], [13, 128], [17, 108], [21, 134]]) {
+      if (random() < (hour === 5 || hour === 9 ? 0.75 : 0.3)) continue;
       const at = new Date();
       at.setDate(at.getDate() - day);
       at.setHours(hour, Math.floor(random() * 60), 0, 0);

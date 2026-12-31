@@ -109,6 +109,7 @@ export function App() {
           {inApp && !demo && !locked && <button className="quiet" onClick={() => setView("backup")}>Copia de seguridad</button>}
           {all.length > 0 && !demo && <button className="quiet" onClick={save}>Exportar</button>}
           {all.length > 0 && view === "notebook" && <button className="quiet" onClick={() => window.print()}>Imprimir</button>}
+          {inApp && !demo && !locked && (readings?.length ?? 0) > 0 && <button className="quiet" onClick={() => { setDemo(true); if (view === "backup") setView("curve"); }}>Ver ejemplo</button>}
           <button className="quiet" onClick={() => setLight(!light)}>{light ? "Modo oscuro" : "Modo claro"}</button>
         </nav>
       </header>
@@ -116,7 +117,7 @@ export function App() {
         {demo && (
           <p className="notice example">
             Estos datos son inventados.
-            {inApp && <button className="link" onClick={() => setDemo(false)}>Salir del ejemplo</button>}
+            {inApp && <button className="link" onClick={() => setDemo(false)}>Volver a lo mío</button>}
           </p>
         )}
         {inApp && !demo && !codeKept && all.length > 0 && view !== "backup" && (

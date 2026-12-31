@@ -41,11 +41,11 @@ export function Notebook({ all }: { all: Point[] }) {
           <thead><tr><th scope="col">Día</th>{columns.map((c) => <th scope="col" key={c.i}>{c.label}</th>)}</tr></thead>
           <tbody>
             {days.map((day, i) => (
-              <tr key={i} style={{ animationDelay: `${i * 45}ms` }}>
+              <tr key={i} className={page.some((p) => daysAgo(p.at) === daysAgo(day)) ? "" : "nothing"} style={{ animationDelay: `${i * 45}ms` }}>
                 <th scope="row"><b>{daysAgo(day) === 0 ? "Hoy" : weekday(day)}</b>{shortDay(day)}</th>
                 {columns.map((c) => {
                   const cell = page.filter((p) => daysAgo(p.at) === daysAgo(day) && momentOf(p) === c.i);
-                  return <td key={c.i}>{cell.length ? cell.map((p, k) => <span key={k}><strong>{p.value}</strong><time>{clock(p.at)}</time></span>) : <i>sin medir</i>}</td>;
+                  return <td key={c.i} data-moment={c.label} className={cell.length ? "" : "nothing"}>{cell.length ? cell.map((p, k) => <span key={k}><strong>{p.value}</strong><time>{clock(p.at)}</time></span>) : <i>sin medir</i>}</td>;
                 })}
               </tr>
             ))}
