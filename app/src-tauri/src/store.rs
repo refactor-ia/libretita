@@ -145,22 +145,28 @@ impl Store {
     }
 
     /// Adds the readings of a copy, and its corrections where this history has none.
+    /// All or nothing.
     pub fn merge(&mut self, saved: &[Saved]) -> Result<usize, String> {
-        let readings: Vec<Reading> = saved.iter().map(|s| s.reading.clone()).collect();
-        let added = self.add(&readings)?;
-        let mut fix = || -> rusqlite::Result<()> {
+        let mut save = || -> rusqlite::Result<usize> {
             let change = self.0.transaction()?;
-            for (s, fixed) in saved.iter().filter_map(|s| Some((s, s.fixed.as_ref()?))) {
+            let mut added = 0;
+            for s in saved {
                 let r = &s.reading;
-                change.execute(
-                    "INSERT OR IGNORE INTO fixed_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy, fixed],
+                added += change.execute(
+                    "INSERT OR IGNORE INTO readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy],
                 )?;
+                if let Some(fixed) = &s.fixed {
+                    change.execute(
+                        "INSERT OR IGNORE INTO fixed_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy, fixed],
+                    )?;
+                }
             }
-            change.commit()
+            change.commit()?;
+            Ok(added)
         };
-        fix().map_err(|_| "Sumé las mediciones, pero no pude traer las horas corregidas.")?;
-        Ok(added)
+        save().map_err(|_| "No pude traer la copia. Tu historial quedó como estaba.".into())
     }
 
     /// When this meter was read before, and remembers that it was read at `now`.
@@ -238,7 +244,15 @@ pub fn from_csv(data: &[u8]) -> Result<Vec<Reading>, String> {
     if rows.headers().map_err(|_| damaged)? != &csv::StringRecord::from(FIELDS.to_vec()) {
         return Err(damaged.into());
     }
-    rows.deserialize().collect::<Result<_, _>>().map_err(|_| damaged.into())
+    let readings: Vec<Reading> = rows.deserialize().collect::<Result<_, _>>().map_err(|_| damaged)?;
+    // A spreadsheet can rewrite dates and numbers when it saves the file.
+    let known = |r: &Reading| {
+        parse_time(&r.time).is_some()
+            && ["glucose", "glucose_control"].contains(&r.kind.as_str())
+            && r.unit == "mg/dL"
+            && r.value.parse::<u16>().is_ok()
+    };
+    if readings.iter().all(known) { Ok(readings) } else { Err(damaged.into()) }
 }
 
 /// `time` is the corrected time; `meter_time` is what the meter said.
@@ -396,6 +410,10 @@ mod tests {
             if !file[..cut].ends_with(b"\n") {
                 assert!(from_csv(&file[..cut]).is_err(), "cut {cut}");
             }
+        }
+        let text = String::from_utf8(file).unwrap();
+        for (good, bad) in [("2026-01-02 08:00", "1/2/2026 8:00"), ("110", ""), ("110", "110.0"), ("mg/dL", "mmol/L"), ("glucose", "other")] {
+            assert!(from_csv(text.replacen(good, bad, 1).as_bytes()).is_err(), "{bad}");
         }
         assert!(from_csv(b"other,format\n1,2\n").is_err());
     }

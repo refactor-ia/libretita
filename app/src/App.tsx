@@ -18,6 +18,7 @@ export function App() {
   const [light, setLight] = useState(() => localStorage.getItem("theme") === "light");
   const [view, setView] = useState<"curve" | "notebook" | "backup">("curve");
   const [locked, setLocked] = useState(false);
+  const [failed, setFailed] = useState("");
   const [codeKept, setCodeKept] = useState(() => localStorage.getItem("code-kept") === "yes");
   const [editing, setEditing] = useState<Point | null>(null);
   const [clockError, setClockError] = useState<{ minutes: number; newest: number } | null>(null);
@@ -36,12 +37,24 @@ export function App() {
     setMeter({ state: "reading", text: "Leyendo tu medidor" });
     try {
       const { added, clock_error, newest } = await api.sync();
-      if (added) setClockError(clock_error !== null && newest !== null ? { minutes: clock_error, newest } : null);
+      setClockError(added && clock_error !== null && newest !== null ? { minutes: clock_error, newest } : null);
       setReadings(await api.load());
       setDemo(false);
       setMeter({ state: "done", text: added === 0 ? "Todo al día" : added === 1 ? "1 medición nueva" : `${added} mediciones nuevas` });
     } catch (error) {
       setMeter({ state: "error", text: String(error) });
+    }
+  }, []);
+
+  const start = useCallback(async () => {
+    setFailed("");
+    try {
+      const lost = await api.needsCode();
+      setLocked(lost);
+      if (!lost) setReadings(await api.load());
+      setOldHistory(await api.hasOldHistory());
+    } catch (error) {
+      setFailed(String(error));
     }
   }, []);
 
@@ -52,14 +65,7 @@ export function App() {
 
   useEffect(() => {
     if (!inApp) return;
-    void attempt(async () => {
-      const lost = await api.needsCode();
-      setLocked(lost);
-      if (lost) return null;
-      setReadings(await api.load());
-      setOldHistory(await api.hasOldHistory());
-      return null;
-    });
+    void start();
     // Plugging the meter in is enough: it is read once per connection.
     let stopped = false;
     const watch = async () => {
@@ -75,7 +81,7 @@ export function App() {
     };
     void watch();
     return () => void (stopped = true);
-  }, [attempt, sync]);
+  }, [start, sync]);
 
   const reload = async () => {
     setReadings(await api.load());
@@ -149,7 +155,13 @@ export function App() {
           </p>
         )}
       </div>
-      {locked ? <Recover onRestored={reload} />
+      {failed ? (
+        <main className="welcome">
+          <h1>No pude abrir tu historial.</h1>
+          <p role="alert">{failed} No borré ni cambié nada.</p>
+          <div className="actions"><button className="main" onClick={start}>Probar de nuevo</button></div>
+        </main>
+      ) : locked ? <Recover onRestored={reload} />
         : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} />
         : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
         : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} /> : <River all={all} light={light} />}

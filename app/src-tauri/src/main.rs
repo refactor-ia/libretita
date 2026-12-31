@@ -1,26 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod ino;
-mod store;
-
-use serde::{Deserialize, Serialize};
-use serialport::{SerialPortType, available_ports};
-use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
-use store::Store;
+use libretita_app::store::{self, Store};
+use libretita_app::usb::{meters, read_meter};
+use serde::Serialize;
+use std::{fs, io::Write, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
-
-/// One measurement. Every field is text, exactly as in the CSV of the `libretita` command.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub struct Reading {
-    pub time: String,
-    pub kind: String,
-    pub value: String,
-    pub unit: String,
-    pub pulse: String,
-    pub device: String,
-    pub serial: String,
-    pub raw: String,
-}
 
 /// What the screen needs. The serial number stays in the history.
 #[derive(Serialize)]
@@ -80,15 +64,6 @@ fn key(history_exists: bool) -> Result<String, String> {
     }
 }
 
-fn meters() -> Vec<String> {
-    let ports = available_ports().unwrap_or_default().into_iter();
-    ports
-        .filter(|p| matches!(&p.port_type, SerialPortType::UsbPort(usb) if (usb.vid, usb.pid) == ino::USB_ID))
-        .map(|p| p.port_name)
-        .filter(|name| !name.starts_with("/dev/tty.")) // macOS lists each port twice
-        .collect()
-}
-
 fn old_history(app: &AppHandle) -> Option<PathBuf> {
     let path = app.path().home_dir().ok()?.join("Libretita").join("mediciones.csv");
     path.exists().then_some(path)
@@ -113,26 +88,6 @@ fn load(app: AppHandle, history: State<History>) -> Result<Vec<Shown>, String> {
 #[tauri::command(async)]
 fn meter_connected() -> bool {
     !meters().is_empty()
-}
-
-fn read_meter() -> Result<Vec<Reading>, String> {
-    let names = meters();
-    let name = match names.as_slice() {
-        [] => return Err("No veo el medidor. Conectalo con un cable USB de datos.".into()),
-        [name] => name,
-        _ => return Err("Hay más de un medidor conectado. Dejá uno solo.".into()),
-    };
-    let mut port = serialport::new(name, ino::BAUD).timeout(Duration::from_secs(2)).open().map_err(|error| {
-        match error.kind {
-            serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => {
-                "Tu computadora no me deja usar el medidor. Cerrá otros programas que lo estén usando."
-            }
-            _ => "No pude conectarme. Desenchufá el medidor y volvé a conectarlo.",
-        }
-    })?;
-    std::thread::sleep(Duration::from_millis(500));
-    let _ = port.clear(serialport::ClearBuffer::Input);
-    ino::read(&mut port).map_err(|e| format!("{e} Fijate que la pantalla diga PC."))
 }
 
 fn now() -> String {
@@ -206,14 +161,26 @@ fn export(app: AppHandle, history: State<History>) -> Result<bool, String> {
     };
     let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
     let data = store::to_csv(&history.with(&app, |store| store.all())?)?;
-    fs::write(path, data).map_err(|_| "No pude guardar el archivo.")?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600); // not encrypted: only for its owner
+    options.open(path).and_then(|mut file| file.write_all(&data)).map_err(|_| "No pude guardar el archivo.")?;
     Ok(true)
 }
 
-/// True when there is a history but the keychain no longer has its key.
+/// True when there is a history and the keychain does not have the key that opens it.
 #[tauri::command(async)]
 fn needs_code(app: AppHandle) -> Result<bool, String> {
-    Ok(history_file(&app)?.exists() && matches!(keychain()?.get_password(), Err(keyring::Error::NoEntry)))
+    let path = history_file(&app)?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    match keychain()?.get_password() {
+        Ok(key) => Ok(Store::open_read_only(&path, &key).is_err()),
+        Err(keyring::Error::NoEntry) => Ok(true),
+        Err(_) => Err(DENIED.into()),
+    }
 }
 
 #[tauri::command(async)]
@@ -222,15 +189,12 @@ fn recovery_code(app: AppHandle, history: State<History>) -> Result<String, Stri
     Ok(store::code_from_key(&key(true)?))
 }
 
-/// Puts a lost key back. The code is stored only after it opened the history.
+/// Puts the right key back. It is stored only after it opened the history.
 #[tauri::command(async)]
 fn recover(app: AppHandle, code: String) -> Result<(), String> {
     let key = store::key_from_code(&code)?;
     Store::open_read_only(&history_file(&app)?, &key)?;
-    match keychain()?.get_password() {
-        Err(keyring::Error::NoEntry) => keychain()?.set_password(&key).map_err(|_| DENIED.into()),
-        _ => Err("Tu historial ya tiene su clave. No cambié nada.".into()),
-    }
+    keychain()?.set_password(&key).map_err(|_| DENIED.into())
 }
 
 /// The copy is as encrypted as the original.
@@ -269,29 +233,4 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("could not start Libretita");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Needs a connected meter and LIBRETITA_CSV, a file just saved by `libretita import`.
-    /// Prints only counts and yes or no: whoever runs it must not see the readings.
-    #[test]
-    #[ignore]
-    fn real_meter_matches_the_python_command() {
-        let file = std::env::var("LIBRETITA_CSV").expect("LIBRETITA_CSV");
-        let python = store::from_csv(&fs::read(file).expect("CSV")).expect("valid CSV");
-        let rust = read_meter().expect("meter");
-        let folder = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
-        let (first, second) = (store.add(&rust).unwrap(), store.add(&python).unwrap());
-        let sorted = |mut list: Vec<Reading>| {
-            list.sort_by(|a, b| (&a.time, &a.value, &a.raw).cmp(&(&b.time, &b.value, &b.raw)));
-            list
-        };
-        let same = sorted(rust.clone()) == sorted(python.clone());
-        println!("python {} | rust {} | saved {first} | added again {second} | same: {same}", python.len(), rust.len());
-        assert!(same && second == 0 && first == rust.len() && !rust.is_empty());
-    }
 }
