@@ -161,14 +161,24 @@ fn import_old_history(app: AppHandle, history: State<History>) -> Result<usize, 
     history.with(&app, |store| store.add(&store::from_csv(&data)?))
 }
 
+/// Never write over the history, or over the one of the Python command.
+fn safe_target(app: &AppHandle, file: tauri_plugin_dialog::FilePath) -> Result<PathBuf, String> {
+    let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
+    let same = |other: PathBuf| path.canonicalize().is_ok_and(|p| other.canonicalize().is_ok_and(|o| o == p));
+    if same(history_file(app)?) || old_history(app).is_some_and(same) {
+        return Err("Ahí está guardado tu historial. Elegí otro nombre.".into());
+    }
+    Ok(path)
+}
+
 /// The person picks the file, so nothing leaves the encrypted history without them.
 #[tauri::command(async)]
 fn export(app: AppHandle, history: State<History>) -> Result<bool, String> {
-    let Some(file) = app.dialog().file().set_file_name("mediciones.csv").add_filter("CSV", &["csv"]).blocking_save_file()
+    let Some(file) = app.dialog().file().set_file_name("libretita-exportado.csv").add_filter("CSV", &["csv"]).blocking_save_file()
     else {
         return Ok(false);
     };
-    let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
+    let path = safe_target(&app, file)?;
     let data = store::to_csv(&history.with(&app, |store| store.all())?)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -214,7 +224,7 @@ fn save_backup(app: AppHandle, history: State<History>) -> Result<bool, String> 
     else {
         return Ok(false);
     };
-    let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
+    let path = safe_target(&app, file)?;
     let source = history_file(&app)?;
     history.with(&app, |_| fs::copy(&source, path).map_err(|_| "No pude guardar la copia.".into()))?;
     Ok(true)

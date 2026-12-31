@@ -40,9 +40,11 @@ export function App() {
     try {
       const { added, clock_error, newest } = await api.sync();
       setClockError(added && clock_error !== null && newest !== null ? { minutes: clock_error, newest } : null);
-      setReadings(await api.load());
+      const saved = await api.load();
+      const last = saved.find((r) => r.id === newest);
+      setReadings(saved);
       setDemo(false);
-      setMeter({ state: "done", text: added === 0 ? "Todo al día" : added === 1 ? "1 medición nueva" : `${added} mediciones nuevas` });
+      setMeter({ state: "done", text: added === 0 ? "Todo al día" : (added === 1 ? "1 medición nueva" : `${added} mediciones nuevas`) + (last ? `, ${added === 1 ? "de" : "la última de"} las ${last.time.slice(11)}` : "") });
     } catch (error) {
       setMeter({ state: "error", text: String(error) });
     }
@@ -77,7 +79,7 @@ export function App() {
         await sync();
       } else if (!now && connected.current) {
         connected.current = false;
-        setMeter(WAITING);
+        setMeter((meter) => (meter.state === "error" ? meter : WAITING)); // keep what went wrong in sight
       }
       if (!stopped) setTimeout(watch, 1500);
     };

@@ -72,7 +72,7 @@ impl Store {
             db.query_row("SELECT count(*) FROM readings", [], |_| Ok(()))?;
             Ok(db)
         };
-        open().map(Self).map_err(|_| "Ese código no abre este historial. Revisalo y probá de nuevo.".into())
+        open().map(Self).map_err(|_| "Ese código no abre este historial. Revisalo; si está bien, el archivo puede estar dañado.".into())
     }
 
     /// Adds only what is missing, all or nothing, and returns how many were new.
@@ -294,7 +294,7 @@ pub fn from_csv(data: &[u8]) -> Result<Vec<Reading>, String> {
     // A spreadsheet can rewrite dates and numbers when it saves the file.
     let known = |r: &Reading| {
         parse_time(&r.time).is_some()
-            && ["glucose", "glucose_control"].contains(&r.kind.as_str())
+            && [("glucose", "0011"), ("glucose_control", "0022")].contains(&(r.kind.as_str(), r.raw.as_str()))
             && r.unit == "mg/dL"
             && r.value.parse::<u16>().is_ok()
     };
@@ -481,7 +481,7 @@ mod tests {
             }
         }
         let text = String::from_utf8(file).unwrap();
-        for (good, bad) in [("2026-01-02 08:00", "1/2/2026 8:00"), ("110", ""), ("110", "110.0"), ("mg/dL", "mmol/L"), ("glucose", "other")] {
+        for (good, bad) in [("2026-01-02 08:00", "1/2/2026 8:00"), ("110", ""), ("110", "110.0"), ("mg/dL", "mmol/L"), ("glucose", "other"), ("0011", "11")] {
             assert!(from_csv(text.replacen(good, bad, 1).as_bytes()).is_err(), "{bad}");
         }
         assert!(from_csv(b"other,format\n1,2\n").is_err());

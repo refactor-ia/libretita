@@ -15,7 +15,7 @@ cd src-tauri && cargo test              # reader and storage, with synthetic dat
 
 To compare with a real meter without showing any reading, save a file with `libretita import -o FILE` and run `LIBRETITA_CSV=FILE cargo test -- --ignored --nocapture`. Delete the file afterwards.
 
-If the computer denies access to the meter, the cable is pulled halfway, or the meter is not in PC mode, the app says so and saves nothing from that attempt.
+If the computer denies access to the meter, the cable is pulled halfway, or the meter is not in PC mode, the app says so and saves nothing from that attempt. On Linux it needs a keychain service such as GNOME Keyring or KWallet.
 
 Readings can also be written down by hand with "Anotar". They are marked in the notebook, and they are the only ones that can be deleted.
 
