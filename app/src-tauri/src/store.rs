@@ -25,6 +25,8 @@ pub struct Saved {
     pub id: i64,
     pub reading: Reading,
     pub fixed: Option<String>,
+    /// The meter's clock could not be trusted, and nobody corrected this time.
+    pub doubtful: bool,
     copy: i64,
 }
 
@@ -54,6 +56,11 @@ impl Store {
                     time TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, unit TEXT NOT NULL,
                     pulse TEXT NOT NULL, device TEXT NOT NULL, serial TEXT NOT NULL, raw TEXT NOT NULL,
                     copy INTEGER NOT NULL, fixed TEXT NOT NULL,
+                    PRIMARY KEY (time, device, serial, kind, value, unit, pulse, raw, copy)) STRICT;
+                CREATE TABLE IF NOT EXISTS doubtful_times (
+                    time TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, unit TEXT NOT NULL,
+                    pulse TEXT NOT NULL, device TEXT NOT NULL, serial TEXT NOT NULL, raw TEXT NOT NULL,
+                    copy INTEGER NOT NULL,
                     PRIMARY KEY (time, device, serial, kind, value, unit, pulse, raw, copy)) STRICT;
                 CREATE TABLE IF NOT EXISTS last_reads (
                     device TEXT NOT NULL, serial TEXT NOT NULL, at TEXT NOT NULL,
@@ -104,25 +111,34 @@ impl Store {
     /// Newest first, by corrected time.
     pub fn all(&self) -> Result<Vec<Saved>, String> {
         let load = || -> rusqlite::Result<Vec<Saved>> {
-            // Copies made by the first version do not have corrections.
-            let has_fixes = self.0.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name = 'fixed_times'", [], |row| row.get::<_, i64>(0),
-            )? == 1;
-            let sql = if has_fixes {
-                "SELECT r.rowid, r.*, f.fixed FROM readings r
-                 LEFT JOIN fixed_times f USING (time, device, serial, kind, value, unit, pulse, raw, copy)
-                 ORDER BY coalesce(f.fixed, r.time) DESC, r.copy DESC"
-            } else {
-                "SELECT rowid, *, NULL FROM readings ORDER BY time DESC, copy DESC"
+            // Copies made by older versions may lack these tables.
+            let has = |table: &str| -> rusqlite::Result<bool> {
+                self.0.query_row("SELECT count(*) = 1 FROM sqlite_master WHERE name = ?", [table], |row| row.get(0))
             };
+            let columns = "time, device, serial, kind, value, unit, pulse, raw, copy";
+            let (mut extra, mut joins) = (["NULL", "0"], String::new());
+            if has("fixed_times")? {
+                extra[0] = "f.fixed";
+                joins += &format!(" LEFT JOIN fixed_times f USING ({columns})");
+            }
+            if has("doubtful_times")? {
+                extra[1] = "d.rowid IS NOT NULL";
+                joins += &format!(" LEFT JOIN doubtful_times d USING ({columns})");
+            }
+            let sql = format!(
+                "SELECT r.rowid, r.*, {}, {} FROM readings r{joins} ORDER BY coalesce({}, r.time) DESC, r.copy DESC",
+                extra[0], extra[1], extra[0]
+            );
             self.0
-                .prepare(sql)?
+                .prepare(&sql)?
                 .query_map([], |row| {
                     let reading = Reading {
                         time: row.get(1)?, kind: row.get(2)?, value: row.get(3)?, unit: row.get(4)?,
                         pulse: row.get(5)?, device: row.get(6)?, serial: row.get(7)?, raw: row.get(8)?,
                     };
-                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed: row.get(10)? })
+                    let fixed: Option<String> = row.get(10)?;
+                    let doubtful = row.get::<_, bool>(11)? && fixed.is_none();
+                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed, doubtful })
                 })?
                 .collect()
         };
@@ -157,6 +173,23 @@ impl Store {
         }
     }
 
+    /// Marks the meters' times up to `until` as doubtful, or none of them. Returns how many are marked.
+    pub fn doubt_until(&mut self, until: Option<&str>) -> Result<usize, String> {
+        let mut save = || -> rusqlite::Result<usize> {
+            let change = self.0.transaction()?;
+            change.execute("DELETE FROM doubtful_times", [])?;
+            let marked = change.execute(
+                "INSERT INTO doubtful_times SELECT * FROM readings r WHERE time <= ?1 AND device <> ?2
+                 AND NOT EXISTS (SELECT 1 FROM fixed_times f WHERE (f.time, f.device, f.serial, f.kind, f.value, f.unit, f.pulse, f.raw, f.copy)
+                                 = (r.time, r.device, r.serial, r.kind, r.value, r.unit, r.pulse, r.raw, r.copy))",
+                params![until, MANUAL],
+            )?;
+            change.commit()?;
+            Ok(marked)
+        };
+        save().map_err(|_| "No pude marcar las horas. Quedaron como estaban.".into())
+    }
+
     /// Deletes a reading written by hand. Readings from a meter are never deleted.
     pub fn delete_manual(&mut self, id: i64) -> Result<(), String> {
         match self.0.execute("DELETE FROM readings WHERE rowid = ?1 AND device = ?2", params![id, MANUAL]) {
@@ -182,6 +215,12 @@ impl Store {
                     change.execute(
                         "INSERT OR IGNORE INTO fixed_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy, fixed],
+                    )?;
+                }
+                if s.doubtful {
+                    change.execute(
+                        "INSERT OR IGNORE INTO doubtful_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy],
                     )?;
                 }
             }
@@ -312,10 +351,10 @@ pub fn from_csv(data: &[u8]) -> Result<Vec<Reading>, String> {
 pub fn to_csv(saved: &[Saved]) -> Result<Vec<u8>, String> {
     let mut file = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(vec![]);
     let mut write = |row: Vec<&str>| file.write_record(row).map_err(|_| "No pude preparar el archivo.");
-    write([&FIELDS[..], &["meter_time"]].concat())?;
+    write([&FIELDS[..], &["meter_time", "doubtful_time"]].concat())?;
     for s in saved {
         let r = &s.reading;
-        write(vec![s.time(), &r.kind, &r.value, &r.unit, &r.pulse, &r.device, &r.serial, &r.raw, &r.time])?;
+        write(vec![s.time(), &r.kind, &r.value, &r.unit, &r.pulse, &r.device, &r.serial, &r.raw, &r.time, if s.doubtful { "yes" } else { "" }])?;
     }
     file.into_inner().map_err(|_| "No pude preparar el archivo.".into())
 }
@@ -411,8 +450,8 @@ mod tests {
         assert_eq!(store.add(&readings), Ok(0)); // the meter sends the old time again
 
         let csv = String::from_utf8(to_csv(&saved).unwrap()).unwrap();
-        assert!(csv.lines().next().unwrap().ends_with(",raw,meter_time"));
-        assert!(csv.lines().nth(1).unwrap().starts_with("2026-01-01 15:50,") && csv.lines().nth(1).unwrap().ends_with(",2026-01-01 08:00"));
+        assert!(csv.lines().next().unwrap().ends_with(",raw,meter_time,doubtful_time"));
+        assert!(csv.lines().nth(1).unwrap().starts_with("2026-01-01 15:50,") && csv.lines().nth(1).unwrap().ends_with(",2026-01-01 08:00,"));
 
         let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
         assert_eq!(other.merge(&saved), Ok(3));
@@ -429,7 +468,7 @@ mod tests {
         let (path, key) = (folder.path().join("a.db"), "ab".repeat(32));
         let mut store = Store::open(&path, &key).unwrap();
         store.add(&[reading("2026-01-01 08:00", "100")]).unwrap();
-        store.0.execute_batch("DROP TABLE fixed_times; DROP TABLE last_reads").unwrap();
+        store.0.execute_batch("DROP TABLE fixed_times; DROP TABLE doubtful_times; DROP TABLE last_reads").unwrap();
         drop(store);
         assert_eq!(Store::open_read_only(&path, &key).unwrap().all().unwrap().len(), 1);
         assert_eq!(Store::open(&path, &key).unwrap().all().unwrap().len(), 1);
@@ -477,6 +516,36 @@ mod tests {
         assert!(store.delete_manual(meter).unwrap_err().contains("a mano"));
         store.delete_manual(hand).unwrap();
         assert_eq!(store.all().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn doubtful_times_are_marked_without_changing_anything() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
+        let readings = [
+            reading("2026-01-01 08:00", "100"), reading("2026-01-01 08:00", "100"), reading("2026-01-02 08:00", "110"),
+            reading("2026-01-03 08:00", "120"), manual_glucose("90", "2026-01-01 07:00", "2026-01-05 14:00").unwrap(),
+        ];
+        let ids = store.insert(&readings).unwrap();
+        store.fix_time(ids[2], Some("2026-01-02 15:50")).unwrap();
+        let marked = |store: &Store| store.all().unwrap().iter().filter(|s| s.doubtful).map(|s| s.time().to_string()).collect::<Vec<_>>();
+        let times = |store: &Store| store.all().unwrap().iter().map(|s| (s.time().to_string(), s.reading.clone())).collect::<Vec<_>>();
+        let before = times(&store);
+
+        assert_eq!(store.doubt_until(Some("2026-01-02 08:00")), Ok(2)); // not the corrected, handwritten or later ones
+        assert_eq!(marked(&store), ["2026-01-01 08:00", "2026-01-01 08:00"]);
+        assert_eq!(times(&store), before);
+        store.fix_time(ids[0], Some("2026-01-01 09:00")).unwrap();
+        assert_eq!(marked(&store), ["2026-01-01 08:00"]); // correcting it settles the doubt
+
+        let saved = store.all().unwrap();
+        assert_eq!(String::from_utf8(to_csv(&saved).unwrap()).unwrap().matches(",yes\r\n").count(), 1);
+        let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
+        other.merge(&saved).unwrap();
+        assert_eq!(marked(&other), ["2026-01-01 08:00"]);
+
+        assert_eq!(store.doubt_until(None), Ok(0));
+        assert!(marked(&store).is_empty());
     }
 
     #[test]

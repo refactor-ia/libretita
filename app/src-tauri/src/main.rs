@@ -16,6 +16,7 @@ struct Shown {
     value: String,
     unit: String,
     manual: bool,
+    doubtful: bool,
 }
 
 /// Opened on first use, so a keychain problem is shown on screen.
@@ -79,6 +80,7 @@ fn load(app: AppHandle, history: State<History>) -> Result<Vec<Shown>, String> {
             id: s.id,
             time: s.time().to_string(),
             meter_time: s.fixed.is_some().then(|| s.reading.time.clone()),
+            doubtful: s.doubtful,
             manual: s.reading.device == store::MANUAL,
             kind: s.reading.kind,
             value: s.reading.value,
@@ -132,6 +134,15 @@ fn sync(app: AppHandle, history: State<History>) -> Result<Synced, String> {
 fn write_down(app: AppHandle, history: State<History>, value: String, time: String) -> Result<bool, String> {
     let reading = store::manual_glucose(&value, &time, &now())?;
     history.with(&app, |store| Ok(store.add(&[reading])? == 1))
+}
+
+/// Marks the meters' times up to that moment as doubtful, or removes every mark.
+#[tauri::command(async)]
+fn doubt_until(app: AppHandle, history: State<History>, time: Option<String>) -> Result<usize, String> {
+    if let Some(time) = &time {
+        store::check_time(time, &now())?;
+    }
+    history.with(&app, |store| store.doubt_until(time.as_deref()))
 }
 
 #[tauri::command(async)]
@@ -247,7 +258,7 @@ fn main() {
         .manage(History::default())
         .invoke_handler(tauri::generate_handler![
             load, meter_connected, sync, has_old_history, import_old_history, export,
-            write_down, delete_manual, fix_time, needs_code, recovery_code, recover, save_backup, restore_backup
+            write_down, delete_manual, doubt_until, fix_time, needs_code, recovery_code, recover, save_backup, restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("could not start Libretita");

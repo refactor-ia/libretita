@@ -93,7 +93,7 @@ input { width: 100%; font: 400 20px var(--font-primary); color: var(--text); bac
   .facts { gap: var(--space-3) 28px; } .facts .switch { margin-left: 0; } .switch button { padding: 0 13px; }
 }
 @media print {
-  :root, html[data-theme] { --text: #0b0714; --text-2: #444; --background: #fff; --background-2: #fff; } body::before, header, .notices, .turn { display: none; }
+  :root, html[data-theme] { --text: #0b0714; --text-2: #444; --background: #fff; --background-2: #fff; } body::before, header, .notices, .turn, .no-print { display: none; }
   .notebook { padding: 0; grid-template-columns: 1fr; gap: 16px; } .notebook dl { display: flex; gap: 40px; } .page { padding-left: 0; background: none; } * { animation: none !important; }
 }
 @keyframes blink { 50% { opacity: 0; } }

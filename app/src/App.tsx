@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Backup, Recover } from "./Backup";
 import { api, example, inApp, points, type Point, type Reading } from "./data";
+import { Doubt } from "./Doubt";
 import { FixTime, forField } from "./FixTime";
 import { Notebook } from "./Notebook";
 import { River } from "./River";
@@ -21,6 +22,7 @@ export function App() {
   const [locked, setLocked] = useState(false);
   const [failed, setFailed] = useState("");
   const [codeKept, setCodeKept] = useState(() => localStorage.getItem("code-kept") === "yes");
+  const [doubting, setDoubting] = useState(false);
   const [writing, setWriting] = useState(false);
   const [editing, setEditing] = useState<Point | null>(null);
   const [clockError, setClockError] = useState<{ minutes: number; newest: number } | null>(null);
@@ -169,7 +171,8 @@ export function App() {
       ) : locked ? <Recover onRestored={reload} />
         : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} bringOld={oldHistory ? bringOld : undefined} />
         : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
-        : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} /> : <River all={all} light={light} />}
+        : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} onDoubt={inApp && !demo ? () => setDoubting(true) : undefined} /> : <River all={all} light={light} />}
+      {doubting && <Doubt marked={all.some((p) => p.doubtful)} onClose={() => setDoubting(false)} onSaved={reload} />}
       {writing && <WriteDown onClose={() => setWriting(false)} onSaved={reload} />}
       {editing && <FixTime key={editing.id} point={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </>
