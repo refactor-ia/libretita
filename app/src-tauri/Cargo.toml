@@ -9,7 +9,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 csv = "1"
 getrandom = "0.3"
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }

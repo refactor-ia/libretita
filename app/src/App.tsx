@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Backup, Recover } from "./Backup";
-import { api, example, inApp, points, type Reading } from "./data";
+import { api, example, inApp, points, type Point, type Reading } from "./data";
+import { FixTime, forField } from "./FixTime";
 import { Notebook } from "./Notebook";
 import { River } from "./River";
 
 type Meter = { state: "waiting" | "reading" | "done" | "error"; text: string };
+const howLong = (minutes: number) => (minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`);
 const WAITING: Meter = { state: "waiting", text: "Esperando tu medidor" };
 
 export function App() {
@@ -17,6 +19,8 @@ export function App() {
   const [view, setView] = useState<"curve" | "notebook" | "backup">("curve");
   const [locked, setLocked] = useState(false);
   const [codeKept, setCodeKept] = useState(() => localStorage.getItem("code-kept") === "yes");
+  const [editing, setEditing] = useState<Point | null>(null);
+  const [clockError, setClockError] = useState<{ minutes: number; newest: number } | null>(null);
   const connected = useRef(false);
 
   const attempt = useCallback(async (work: () => Promise<string | null>) => {
@@ -31,7 +35,8 @@ export function App() {
   const sync = useCallback(async () => {
     setMeter({ state: "reading", text: "Leyendo tu medidor" });
     try {
-      const added = await api.sync();
+      const { added, clock_error, newest } = await api.sync();
+      if (added) setClockError(clock_error !== null && newest !== null ? { minutes: clock_error, newest } : null);
       setReadings(await api.load());
       setDemo(false);
       setMeter({ state: "done", text: added === 0 ? "Todo al día" : added === 1 ? "1 medición nueva" : `${added} mediciones nuevas` });
@@ -126,6 +131,18 @@ export function App() {
             <button className="link" onClick={() => setView("backup")}>Hacerlo ahora</button>
           </p>
         )}
+        {clockError !== null && !demo && all.length > 0 && (
+          <p className="notice bad" role="alert">
+            El reloj de tu medidor {clockError.minutes < 0 ? "atrasa" : "adelanta"} por lo menos {howLong(Math.abs(clockError.minutes))}. Ponelo en hora desde sus ajustes.
+            <button className="link" onClick={() => attempt(async () => {
+              await api.fixTime(clockError.newest, forField(new Date()).replace("T", " "));
+              await reload();
+              setClockError(null);
+              return "Listo: la última quedó con la hora de ahora. Las otras podés corregirlas tocando su hora en el Cuaderno.";
+            })}>Me medí recién: usar la hora de ahora</button>
+            <button className="link" onClick={() => { setClockError(null); setView("notebook"); }}>Corregir a mano</button>
+          </p>
+        )}
         {notice && (
           <p className={`notice ${notice.bad ? "bad" : ""}`} role="alert">
             {notice.text}<button className="link" onClick={() => setNotice(null)}>Cerrar</button>
@@ -135,7 +152,8 @@ export function App() {
       {locked ? <Recover onRestored={reload} />
         : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} />
         : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
-        : view === "notebook" ? <Notebook all={all} /> : <River all={all} light={light} />}
+        : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} /> : <River all={all} light={light} />}
+      {editing && <FixTime key={editing.id} point={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </>
   );
 }

@@ -6,7 +6,7 @@ const MOMENTS = [{ label: "Madrugada", until: 6 }, { label: "Mañana", until: 11
 const momentOf = (p: Point) => MOMENTS.findIndex((m) => p.at.getHours() < m.until);
 
 /** One page per week, like the paper notebook a doctor asks for. */
-export function Notebook({ all }: { all: Point[] }) {
+export function Notebook({ all, onEdit }: { all: Point[]; onEdit?: (point: Point) => void }) {
   const weekOf = (p: Point) => Math.max(0, Math.floor(daysAgo(p.at) / 7));
   const [week, setWeek] = useState(() => weekOf(all[all.length - 1]));
   const oldest = weekOf(all[0]);
@@ -45,12 +45,14 @@ export function Notebook({ all }: { all: Point[] }) {
                 <th scope="row"><b>{daysAgo(day) === 0 ? "Hoy" : weekday(day)}</b>{shortDay(day)}</th>
                 {columns.map((c) => {
                   const cell = page.filter((p) => daysAgo(p.at) === daysAgo(day) && momentOf(p) === c.i);
-                  return <td key={c.i} data-moment={c.label} className={cell.length ? "" : "nothing"}>{cell.length ? cell.map((p, k) => <span key={k}><strong>{p.value}</strong><time>{clock(p.at)}</time></span>) : <i>sin medir</i>}</td>;
+                  return <td key={c.i} data-moment={c.label} className={cell.length ? "" : "nothing"}>{cell.length ? cell.map((p, k) => <span key={k}><strong>{p.value}</strong>
+                    {onEdit ? <button className="time" aria-label={`Corregir la hora: ${clock(p.at)}`} onClick={() => onEdit(p)}><time>{clock(p.at)}{p.meterTime && "*"}</time></button> : <time>{clock(p.at)}</time>}</span>) : <i>sin medir</i>}</td>;
                 })}
               </tr>
             ))}
           </tbody>
         </table>
+        {page.some((p) => p.meterTime) && <p className="footnote">* Hora corregida por vos.</p>}
       </div>
     </main>
   );

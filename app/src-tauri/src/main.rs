@@ -25,7 +25,9 @@ pub struct Reading {
 /// What the screen needs. The serial number stays in the history.
 #[derive(Serialize)]
 struct Shown {
+    id: i64,
     time: String,
+    meter_time: Option<String>, // only when the person corrected it
     kind: String,
     value: String,
     unit: String,
@@ -95,7 +97,17 @@ fn old_history(app: &AppHandle) -> Option<PathBuf> {
 #[tauri::command(async)]
 fn load(app: AppHandle, history: State<History>) -> Result<Vec<Shown>, String> {
     let readings = history.with(&app, |store| store.all())?;
-    Ok(readings.into_iter().map(|r| Shown { time: r.time, kind: r.kind, value: r.value, unit: r.unit }).collect())
+    Ok(readings
+        .into_iter()
+        .map(|s| Shown {
+            id: s.id,
+            time: s.time().to_string(),
+            meter_time: s.fixed.is_some().then(|| s.reading.time.clone()),
+            kind: s.reading.kind,
+            value: s.reading.value,
+            unit: s.reading.unit,
+        })
+        .collect())
 }
 
 #[tauri::command(async)]
@@ -123,11 +135,53 @@ fn read_meter() -> Result<Vec<Reading>, String> {
     ino::read(&mut port).map_err(|e| format!("{e} Fijate que la pantalla diga PC."))
 }
 
-/// Reads the whole meter before saving anything. Returns how many readings were new.
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+#[derive(Serialize)]
+struct Synced {
+    added: usize,
+    /// Minutes the meter's clock is off, at least. Negative when it runs behind.
+    clock_error: Option<i64>,
+    /// The last one taken among the new ones.
+    newest: Option<i64>,
+}
+
+/// Reads the whole meter before saving anything.
 #[tauri::command(async)]
-fn sync(app: AppHandle, history: State<History>) -> Result<usize, String> {
+fn sync(app: AppHandle, history: State<History>) -> Result<Synced, String> {
+    let start = now();
     let readings = read_meter()?;
-    history.with(&app, |store| store.add(&readings))
+    history.with(&app, |store| {
+        let new = store.insert(&readings)?;
+        let Some(meter) = readings.first() else {
+            return Ok(Synced { added: 0, clock_error: None, newest: None });
+        };
+        let before = store.last_read(meter, &start)?;
+        let saved = store.all()?;
+        let fresh: Vec<_> = saved.iter().filter(|s| new.contains(&s.id)).collect();
+        let times: Vec<&str> = fresh.iter().map(|s| s.reading.time.as_str()).collect();
+        Ok(Synced {
+            added: new.len(),
+            clock_error: store::clock_error(&times, before.as_deref(), &now()),
+            newest: fresh.iter().max_by_key(|s| &s.reading.time).map(|s| s.id),
+        })
+    })
+}
+
+/// `time` is "YYYY-MM-DD HH:MM", or nothing to go back to what the meter said.
+#[tauri::command(async)]
+fn fix_time(app: AppHandle, history: State<History>, id: i64, time: Option<String>) -> Result<(), String> {
+    if let Some(time) = &time {
+        if store::parse_time(time).is_none() {
+            return Err("Esa fecha no es válida.".into());
+        }
+        if *time > now() {
+            return Err("Esa hora todavía no llegó.".into());
+        }
+    }
+    history.with(&app, |store| store.fix_time(id, time.as_deref()))
 }
 
 #[tauri::command(async)]
@@ -201,8 +255,8 @@ fn restore_backup(app: AppHandle, history: State<History>, code: String) -> Resu
         return Ok(None);
     };
     let path = file.into_path().map_err(|_| "No pude abrir ese archivo.")?;
-    let readings = Store::open_read_only(&path, &key)?.all()?;
-    history.with(&app, |store| store.add(&readings)).map(Some)
+    let saved = Store::open_read_only(&path, &key)?.all()?;
+    history.with(&app, |store| store.merge(&saved)).map(Some)
 }
 
 fn main() {
@@ -211,7 +265,7 @@ fn main() {
         .manage(History::default())
         .invoke_handler(tauri::generate_handler![
             load, meter_connected, sync, has_old_history, import_old_history, export,
-            needs_code, recovery_code, recover, save_backup, restore_backup
+            fix_time, needs_code, recovery_code, recover, save_backup, restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("could not start Libretita");

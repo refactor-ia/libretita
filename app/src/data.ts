@@ -1,13 +1,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
-export type Reading = { time: string; kind: string; value: string; unit: string };
-export type Point = { at: Date; value: number; unit: string };
+export type Reading = { id: number; time: string; meter_time: string | null; kind: string; value: string; unit: string };
+export type Point = { id: number; at: Date; meterTime: string | null; value: number; unit: string };
 
 export const inApp = isTauri();
 export const api = {
   load: () => invoke<Reading[]>("load"),
   meterConnected: () => invoke<boolean>("meter_connected"),
-  sync: () => invoke<number>("sync"),
+  sync: () => invoke<{ added: number; clock_error: number | null; newest: number | null }>("sync"),
+  fixTime: (id: number, time: string | null) => invoke<void>("fix_time", { id, time }),
   hasOldHistory: () => invoke<boolean>("has_old_history"),
   importOldHistory: () => invoke<number>("import_old_history"),
   exportCsv: () => invoke<boolean>("export"),
@@ -22,7 +23,7 @@ export const api = {
 export function points(readings: Reading[]): Point[] {
   return readings
     .filter((r) => r.kind === "glucose")
-    .map((r) => ({ at: new Date(r.time.replace(" ", "T")), value: Number(r.value), unit: r.unit }))
+    .map((r) => ({ id: r.id, meterTime: r.meter_time, at: new Date(r.time.replace(" ", "T")), value: Number(r.value), unit: r.unit }))
     .reverse();
 }
 
@@ -41,7 +42,7 @@ export function example(): Reading[] {
       const value = Math.round(base + 10 * Math.sin(day / 9) + (random() + random() - 1) * 26);
       const two = (n: number) => String(n).padStart(2, "0");
       const date = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
-      readings.push({ time: `${date} ${two(at.getHours())}:${two(at.getMinutes())}`, kind: "glucose", value: String(value), unit: "mg/dL" });
+      readings.push({ id: readings.length, meter_time: null, time: `${date} ${two(at.getHours())}:${two(at.getMinutes())}`, kind: "glucose", value: String(value), unit: "mg/dL" });
     }
   }
   return readings.sort((a, b) => (a.time < b.time ? 1 : -1));
