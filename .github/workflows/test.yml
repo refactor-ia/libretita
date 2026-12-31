@@ -43,6 +43,29 @@ jobs:
       - run: uvx --from "$(ls "$GITHUB_WORKSPACE"/dist/*.whl)" libretita devices
         working-directory: ${{ runner.temp }}
 
+  app:
+    name: app (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev
+      - run: npm install --global pnpm@12.4.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: pnpm tauri build --debug --no-bundle # Reuses what the tests compiled.
+
   health-data:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -74,15 +97,16 @@ jobs:
   # The single check to require before merging. Anything but success counts as failure.
   result:
     if: always()
-    needs: [test, package, health-data, dependencies]
+    needs: [test, package, app, health-data, dependencies]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - run: |
-          echo "test: $TEST, package: $PACKAGE, health data: $HEALTH_DATA, dependencies: $DEPENDENCIES"
-          [ "$TEST" = success ] && [ "$PACKAGE" = success ] && [ "$HEALTH_DATA" = success ] && [ "$DEPENDENCIES" = success ]
+          echo "test: $TEST, package: $PACKAGE, app: $APP, health data: $HEALTH_DATA, dependencies: $DEPENDENCIES"
+          [ "$TEST" = success ] && [ "$PACKAGE" = success ] && [ "$APP" = success ] && [ "$HEALTH_DATA" = success ] && [ "$DEPENDENCIES" = success ]
         env:
           TEST: ${{ needs.test.result }}
           PACKAGE: ${{ needs.package.result }}
+          APP: ${{ needs.app.result }}
           HEALTH_DATA: ${{ needs.health-data.result }}
           DEPENDENCIES: ${{ needs.dependencies.result }}

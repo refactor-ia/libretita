@@ -8,7 +8,7 @@ amended: 2026-12-31
 
 mandatory: Reading data, drivers and storage must work without any particular interface. Rationale: the same tested core has to serve the web, the desktop and the command line.
 
-Use Rust for the core, Tauri for the desktop app, and React with the RefactorIA design system only for the screens. Rationale: this is the approved direction, but it becomes mandatory only if the minimal app passes every check in #6. If it does not, TypeScript is evaluated again.
+mandatory: Use Rust for the core, Tauri for the desktop app, and React with the RefactorIA design system only for the screens. The Python command stays until the new command line replaces it. Rationale: the app in #6 read a real meter exactly like the Python command and builds on macOS, Windows and Linux.
 
 ## Conventions
 

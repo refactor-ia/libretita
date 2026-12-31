@@ -1,0 +1,420 @@
+//! Encrypted history. Saved readings are never changed or removed.
+use crate::Reading;
+use chrono::NaiveDateTime;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::collections::HashMap;
+use std::path::Path;
+
+/// The columns of the CSV, in order.
+#[rustfmt::skip]
+const FIELDS: [&str; 8] = [
+    "time", // the meter's local time
+    "kind",
+    "value",
+    "unit",
+    "pulse",
+    "device",
+    "serial",
+    "raw",
+];
+
+/// A reading as saved, plus the time the person corrected, if the meter's clock was wrong.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    /// Only for this session: identifies the reading on screen.
+    pub id: i64,
+    pub reading: Reading,
+    pub fixed: Option<String>,
+    copy: i64,
+}
+
+impl Saved {
+    pub fn time(&self) -> &str {
+        self.fixed.as_ref().unwrap_or(&self.reading.time)
+    }
+}
+
+pub struct Store(Connection);
+
+impl Store {
+    /// `key` is 32 bytes in hex.
+    pub fn open(path: &Path, key: &str) -> Result<Self, String> {
+        let open = || -> rusqlite::Result<Connection> {
+            let db = Connection::open(path)?;
+            db.pragma_update(None, "key", format!("x'{key}'"))?;
+            // `copy` tells apart identical readings, which are kept as often as the meter has them.
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS readings (
+                    time TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, unit TEXT NOT NULL,
+                    pulse TEXT NOT NULL, device TEXT NOT NULL, serial TEXT NOT NULL, raw TEXT NOT NULL,
+                    copy INTEGER NOT NULL,
+                    PRIMARY KEY (time, device, serial, kind, value, unit, pulse, raw, copy)) STRICT;
+                -- Corrected times live apart, so what the meter said is never lost.
+                CREATE TABLE IF NOT EXISTS fixed_times (
+                    time TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, unit TEXT NOT NULL,
+                    pulse TEXT NOT NULL, device TEXT NOT NULL, serial TEXT NOT NULL, raw TEXT NOT NULL,
+                    copy INTEGER NOT NULL, fixed TEXT NOT NULL,
+                    PRIMARY KEY (time, device, serial, kind, value, unit, pulse, raw, copy)) STRICT;
+                CREATE TABLE IF NOT EXISTS last_reads (
+                    device TEXT NOT NULL, serial TEXT NOT NULL, at TEXT NOT NULL,
+                    PRIMARY KEY (device, serial)) STRICT",
+            )?;
+            Ok(db)
+        };
+        open().map(Self).map_err(|_| "No pude abrir tu historial con la clave guardada. No lo toqué.".into())
+    }
+
+    /// Opens a history that must already exist, without changing the file.
+    pub fn open_read_only(path: &Path, key: &str) -> Result<Self, String> {
+        let open = || -> rusqlite::Result<Connection> {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.pragma_update(None, "key", format!("x'{key}'"))?;
+            db.query_row("SELECT count(*) FROM readings", [], |_| Ok(()))?;
+            Ok(db)
+        };
+        open().map(Self).map_err(|_| "Ese código no abre este historial. Revisalo y probá de nuevo.".into())
+    }
+
+    /// Adds only what is missing, all or nothing, and returns how many were new.
+    pub fn add(&mut self, readings: &[Reading]) -> Result<usize, String> {
+        self.insert(readings).map(|ids| ids.len())
+    }
+
+    /// Like `add`, but returns the ids of the new readings.
+    pub fn insert(&mut self, readings: &[Reading]) -> Result<Vec<i64>, String> {
+        let mut save = || -> rusqlite::Result<Vec<i64>> {
+            let change = self.0.transaction()?;
+            let (mut seen, mut added) = (HashMap::new(), vec![]);
+            for r in readings {
+                let copy = seen.entry(r).and_modify(|n| *n += 1).or_insert(0);
+                let new = change.execute(
+                    "INSERT OR IGNORE INTO readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, *copy],
+                )?;
+                if new == 1 {
+                    added.push(change.last_insert_rowid());
+                }
+            }
+            change.commit()?;
+            Ok(added)
+        };
+        save().map_err(|_| "No pude guardar. Tu historial quedó como estaba.".into())
+    }
+
+    /// Newest first, by corrected time.
+    pub fn all(&self) -> Result<Vec<Saved>, String> {
+        let load = || -> rusqlite::Result<Vec<Saved>> {
+            // Copies made by the first version do not have corrections.
+            let has_fixes = self.0.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'fixed_times'", [], |row| row.get::<_, i64>(0),
+            )? == 1;
+            let sql = if has_fixes {
+                "SELECT r.rowid, r.*, f.fixed FROM readings r
+                 LEFT JOIN fixed_times f USING (time, device, serial, kind, value, unit, pulse, raw, copy)
+                 ORDER BY coalesce(f.fixed, r.time) DESC, r.copy DESC"
+            } else {
+                "SELECT rowid, *, NULL FROM readings ORDER BY time DESC, copy DESC"
+            };
+            self.0
+                .prepare(sql)?
+                .query_map([], |row| {
+                    let reading = Reading {
+                        time: row.get(1)?, kind: row.get(2)?, value: row.get(3)?, unit: row.get(4)?,
+                        pulse: row.get(5)?, device: row.get(6)?, serial: row.get(7)?, raw: row.get(8)?,
+                    };
+                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed: row.get(10)? })
+                })?
+                .collect()
+        };
+        load().map_err(|_| "No pude leer tu historial.".into())
+    }
+
+    /// Corrects the time of one reading, or goes back to the meter's time with `None`.
+    pub fn fix_time(&mut self, id: i64, fixed: Option<&str>) -> Result<(), String> {
+        let columns = "time, device, serial, kind, value, unit, pulse, raw, copy";
+        let sql = match fixed {
+            Some(_) => format!("INSERT OR REPLACE INTO fixed_times ({columns}, fixed) SELECT {columns}, ?2 FROM readings WHERE rowid = ?1"),
+            None => format!(
+                "DELETE FROM fixed_times WHERE ?2 IS NULL AND ({columns}) = (SELECT {columns} FROM readings WHERE rowid = ?1)"
+            ),
+        };
+        match self.0.execute(&sql, params![id, fixed]) {
+            Ok(1) => Ok(()),
+            _ => Err("No pude corregir la hora. Quedó como estaba.".into()),
+        }
+    }
+
+    /// Adds the readings of a copy, and its corrections where this history has none.
+    /// All or nothing.
+    pub fn merge(&mut self, saved: &[Saved]) -> Result<usize, String> {
+        let mut save = || -> rusqlite::Result<usize> {
+            let change = self.0.transaction()?;
+            let mut added = 0;
+            for s in saved {
+                let r = &s.reading;
+                added += change.execute(
+                    "INSERT OR IGNORE INTO readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy],
+                )?;
+                if let Some(fixed) = &s.fixed {
+                    change.execute(
+                        "INSERT OR IGNORE INTO fixed_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy, fixed],
+                    )?;
+                }
+            }
+            change.commit()?;
+            Ok(added)
+        };
+        save().map_err(|_| "No pude traer la copia. Tu historial quedó como estaba.".into())
+    }
+
+    /// When this meter was read before, and remembers that it was read at `now`.
+    pub fn last_read(&mut self, meter: &Reading, now: &str) -> Result<Option<String>, String> {
+        let save = || -> rusqlite::Result<Option<String>> {
+            let id = params![meter.device, meter.serial];
+            let before = self.0.query_row("SELECT at FROM last_reads WHERE device = ? AND serial = ?", id, |r| r.get(0));
+            self.0.execute("INSERT OR REPLACE INTO last_reads VALUES (?, ?, ?)", params![meter.device, meter.serial, now])?;
+            before.optional()
+        };
+        save().map_err(|_| "No pude guardar cuándo leí el medidor.".into())
+    }
+}
+
+const TIME: &str = "%Y-%m-%d %H:%M";
+
+pub fn parse_time(text: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text, TIME).ok().filter(|time| time.format(TIME).to_string() == text)
+}
+
+/// A new reading was taken after the previous read and before this one. If its time says otherwise,
+/// the meter's clock is wrong. Returns by how many minutes at least: negative when it runs behind.
+pub fn clock_error(new: &[&str], before: Option<&str>, now: &str) -> Option<i64> {
+    const TOLERANCE: i64 = 10;
+    let times: Vec<_> = new.iter().filter_map(|time| parse_time(time)).collect();
+    let ahead = (*times.iter().max()? - parse_time(now)?).num_minutes();
+    if ahead > TOLERANCE {
+        return Some(ahead);
+    }
+    let behind = (*times.iter().min()? - parse_time(before?)?).num_minutes();
+    (behind < -TOLERANCE).then_some(behind)
+}
+
+/// Letters and digits that are hard to confuse on paper: no I, L, O or U.
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// The recovery code is the key itself, written in groups of four.
+pub fn code_from_key(key: &str) -> String {
+    let mut bits: String = key.chars().filter_map(|c| c.to_digit(16)).map(|d| format!("{d:04b}")).collect();
+    while bits.len() % 5 != 0 {
+        bits.push('0');
+    }
+    let letters: Vec<char> = (0..bits.len() / 5)
+        .map(|i| ALPHABET[usize::from_str_radix(&bits[i * 5..i * 5 + 5], 2).expect("five bits")] as char)
+        .collect();
+    letters.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+}
+
+/// Accepts lower case, spaces and the usual mix-ups (O for 0, I or L for 1).
+pub fn key_from_code(code: &str) -> Result<String, String> {
+    let wrong = "El código no está completo o tiene un error. Son 13 grupos de 4.";
+    let mut bits = String::new();
+    for c in code.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+        let c = match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        };
+        let value = ALPHABET.iter().position(|a| *a as char == c).ok_or(wrong)?;
+        bits.push_str(&format!("{value:05b}"));
+    }
+    if bits.len() != 260 || !bits.ends_with("0000") {
+        return Err(wrong.into());
+    }
+    Ok((0..64).map(|i| format!("{:x}", u8::from_str_radix(&bits[i * 4..i * 4 + 4], 2).expect("four bits"))).collect())
+}
+
+/// Reads the file saved by the `libretita` command. Rejects it whole if anything is off.
+pub fn from_csv(data: &[u8]) -> Result<Vec<Reading>, String> {
+    let damaged = "Tu historial anterior está dañado o tiene otro formato. No lo toqué.";
+    if !data.ends_with(b"\n") {
+        return Err(damaged.into()); // cut in the middle of a row
+    }
+    let mut rows = csv::Reader::from_reader(data);
+    if rows.headers().map_err(|_| damaged)? != &csv::StringRecord::from(FIELDS.to_vec()) {
+        return Err(damaged.into());
+    }
+    let readings: Vec<Reading> = rows.deserialize().collect::<Result<_, _>>().map_err(|_| damaged)?;
+    // A spreadsheet can rewrite dates and numbers when it saves the file.
+    let known = |r: &Reading| {
+        parse_time(&r.time).is_some()
+            && ["glucose", "glucose_control"].contains(&r.kind.as_str())
+            && r.unit == "mg/dL"
+            && r.value.parse::<u16>().is_ok()
+    };
+    if readings.iter().all(known) { Ok(readings) } else { Err(damaged.into()) }
+}
+
+/// `time` is the corrected time; `meter_time` is what the meter said.
+pub fn to_csv(saved: &[Saved]) -> Result<Vec<u8>, String> {
+    let mut file = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(vec![]);
+    let mut write = |row: Vec<&str>| file.write_record(row).map_err(|_| "No pude preparar el archivo.");
+    write([&FIELDS[..], &["meter_time"]].concat())?;
+    for s in saved {
+        let r = &s.reading;
+        write(vec![s.time(), &r.kind, &r.value, &r.unit, &r.pulse, &r.device, &r.serial, &r.raw, &r.time])?;
+    }
+    file.into_inner().map_err(|_| "No pude preparar el archivo.".into())
+}
+
+/// Every reading here is synthetic.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(time: &str, value: &str) -> Reading {
+        Reading {
+            time: time.into(), kind: "glucose".into(), value: value.into(), unit: "mg/dL".into(),
+            pulse: String::new(), device: "x".into(), serial: "TEST0001".into(), raw: "0011".into(),
+        }
+    }
+
+    #[test]
+    fn importing_twice_adds_nothing_and_identical_readings_are_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
+        let (a, b) = (reading("2026-01-01 08:00", "100"), reading("2026-01-02 08:00", "110"));
+        assert_eq!(store.add(&[a.clone(), a.clone(), b.clone()]), Ok(3));
+        assert_eq!(store.add(&[a.clone(), a.clone(), b.clone()]), Ok(0));
+        assert_eq!(store.add(&[a.clone()]), Ok(0));
+        let saved: Vec<_> = store.all().unwrap().into_iter().map(|s| s.reading).collect();
+        assert_eq!(saved, [b, a.clone(), a]);
+    }
+
+    #[test]
+    fn the_file_cannot_be_read_without_the_key() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.db");
+        Store::open(&path, &"ab".repeat(32)).unwrap().add(&[reading("2026-01-01 08:00", "100")]).unwrap();
+        let file = std::fs::read(&path).unwrap();
+        for text in [&b"SQLite format 3"[..], b"glucose", b"TEST0001"] {
+            assert!(!file.windows(text.len()).any(|part| part == text));
+        }
+        assert!(Store::open(&path, &"cd".repeat(32)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+        assert_eq!(Store::open(&path, &"ab".repeat(32)).unwrap().all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_recovery_code_is_the_key() {
+        let key = "0123456789abcdef".repeat(4);
+        let code = code_from_key(&key);
+        assert_eq!((code.len(), code.split('-').count()), (64, 13));
+        assert_eq!(key_from_code(&code), Ok(key.clone()));
+        assert_eq!(key_from_code(&code.to_lowercase().replace('-', " ").replace('0', "o").replace('1', "l")), Ok(key));
+        for bad in ["", "ABCD", &code[..63], &format!("{code}0"), &code.replace('0', "U")] {
+            assert!(key_from_code(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn a_backup_opens_elsewhere_only_with_its_code_and_is_not_changed() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, copy) = (folder.path().join("a.db"), folder.path().join("copy.libretita"));
+        let key = "ab".repeat(32);
+        Store::open(&path, &key).unwrap().add(&[reading("2026-01-01 08:00", "100")]).unwrap();
+        std::fs::copy(&path, &copy).unwrap();
+        let before = std::fs::read(&copy).unwrap();
+
+        let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
+        other.add(&[reading("2026-01-02 08:00", "110")]).unwrap();
+        let backup = Store::open_read_only(&copy, &key_from_code(&code_from_key(&key)).unwrap()).unwrap();
+        assert_eq!(other.merge(&backup.all().unwrap()), Ok(1));
+        assert_eq!(other.all().unwrap().len(), 2);
+
+        assert!(Store::open_read_only(&copy, &"cd".repeat(32)).is_err());
+        let (empty, damaged) = (folder.path().join("empty"), folder.path().join("damaged"));
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&damaged, &before[..before.len() / 2]).unwrap();
+        for file in [&empty, &damaged] {
+            let content = std::fs::read(file).unwrap();
+            assert!(Store::open_read_only(file, &key).and_then(|store| store.all()).is_err());
+            assert_eq!(std::fs::read(file).unwrap(), content);
+        }
+        assert!(Store::open_read_only(&folder.path().join("missing"), &key).is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), before);
+    }
+
+    #[test]
+    fn a_corrected_time_never_replaces_the_original() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
+        let readings = [reading("2026-01-01 08:00", "100"), reading("2026-01-01 08:00", "100"), reading("2026-01-01 09:00", "110")];
+        let ids = store.insert(&readings).unwrap();
+        store.fix_time(ids[0], Some("2026-01-01 15:50")).unwrap();
+        let saved = store.all().unwrap();
+        assert_eq!(saved.iter().map(|s| s.time()).collect::<Vec<_>>(), ["2026-01-01 15:50", "2026-01-01 09:00", "2026-01-01 08:00"]);
+        assert_eq!(saved[0].reading.time, "2026-01-01 08:00");
+        assert_eq!(store.add(&readings), Ok(0)); // the meter sends the old time again
+
+        let csv = String::from_utf8(to_csv(&saved).unwrap()).unwrap();
+        assert!(csv.lines().next().unwrap().ends_with(",raw,meter_time"));
+        assert!(csv.lines().nth(1).unwrap().starts_with("2026-01-01 15:50,") && csv.lines().nth(1).unwrap().ends_with(",2026-01-01 08:00"));
+
+        let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
+        assert_eq!(other.merge(&saved), Ok(3));
+        assert_eq!(other.all().unwrap()[0].time(), "2026-01-01 15:50");
+
+        store.fix_time(ids[0], None).unwrap();
+        assert!(store.all().unwrap().iter().all(|s| s.fixed.is_none()));
+        assert!(store.fix_time(999, Some("2026-01-01 15:50")).is_err());
+    }
+
+    #[test]
+    fn a_copy_from_the_first_version_still_opens() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, key) = (folder.path().join("a.db"), "ab".repeat(32));
+        let mut store = Store::open(&path, &key).unwrap();
+        store.add(&[reading("2026-01-01 08:00", "100")]).unwrap();
+        store.0.execute_batch("DROP TABLE fixed_times; DROP TABLE last_reads").unwrap();
+        drop(store);
+        assert_eq!(Store::open_read_only(&path, &key).unwrap().all().unwrap().len(), 1);
+        assert_eq!(Store::open(&path, &key).unwrap().all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_wrong_meter_clock_is_noticed() {
+        let (before, now) = (Some("2026-01-05 13:00"), "2026-01-05 14:00");
+        assert_eq!(clock_error(&["2026-01-05 06:10"], before, now), Some(-410));
+        assert_eq!(clock_error(&["2026-01-05 13:30"], before, now), None);
+        assert_eq!(clock_error(&["2026-01-05 12:55"], before, now), None);
+        assert_eq!(clock_error(&["2026-01-05 16:00"], None, now), Some(120));
+        assert_eq!(clock_error(&["2026-01-05 06:10"], None, now), None); // first time: nothing to compare with
+        assert_eq!(clock_error(&[], before, now), None);
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
+        let meter = reading("2026-01-01 08:00", "100");
+        assert_eq!(store.last_read(&meter, "2026-01-05 13:00"), Ok(None));
+        assert_eq!(store.last_read(&meter, now), Ok(Some("2026-01-05 13:00".into())));
+    }
+
+    #[test]
+    fn damaged_csv_files_are_rejected() {
+        let readings = [reading("2026-01-02 08:00", "110"), reading("2026-01-01 08:00", "100")];
+        let mut file = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(vec![]);
+        readings.iter().for_each(|r| file.serialize(r).unwrap());
+        let file = file.into_inner().unwrap();
+        assert_eq!(from_csv(&file).unwrap(), readings);
+        for cut in 1..file.len() {
+            // A cut between rows cannot be told apart from a shorter file.
+            if !file[..cut].ends_with(b"\n") {
+                assert!(from_csv(&file[..cut]).is_err(), "cut {cut}");
+            }
+        }
+        let text = String::from_utf8(file).unwrap();
+        for (good, bad) in [("2026-01-02 08:00", "1/2/2026 8:00"), ("110", ""), ("110", "110.0"), ("mg/dL", "mmol/L"), ("glucose", "other")] {
+            assert!(from_csv(text.replacen(good, bad, 1).as_bytes()).is_err(), "{bad}");
+        }
+        assert!(from_csv(b"other,format\n1,2\n").is_err());
+    }
+}
