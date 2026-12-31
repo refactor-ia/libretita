@@ -164,8 +164,7 @@ fn import_old_history(app: AppHandle, history: State<History>) -> Result<usize, 
 /// Never write over the history, or over the one of the Python command.
 fn safe_target(app: &AppHandle, file: tauri_plugin_dialog::FilePath) -> Result<PathBuf, String> {
     let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
-    let same = |other: PathBuf| path.canonicalize().is_ok_and(|p| other.canonicalize().is_ok_and(|o| o == p));
-    if same(history_file(app)?) || old_history(app).is_some_and(same) {
+    if store::same_file(&path, &history_file(app)?) || old_history(app).is_some_and(|old| store::same_file(&path, &old)) {
         return Err("Ahí está guardado tu historial. Elegí otro nombre.".into());
     }
     Ok(path)

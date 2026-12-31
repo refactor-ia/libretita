@@ -129,8 +129,21 @@ impl Store {
         load().map_err(|_| "No pude leer tu historial.".into())
     }
 
+    /// Moves a reading written by hand. There is no meter's time to keep.
+    fn move_manual(&mut self, id: i64, time: &str) -> Result<bool, String> {
+        self.0
+            .execute("UPDATE readings SET time = ?2 WHERE rowid = ?1 AND device = ?3", params![id, time, MANUAL])
+            .map(|changed| changed == 1)
+            .map_err(|_| "Ya tenés otra igual anotada a esa hora.".into())
+    }
+
     /// Corrects the time of one reading, or goes back to the meter's time with `None`.
     pub fn fix_time(&mut self, id: i64, fixed: Option<&str>) -> Result<(), String> {
+        if let Some(time) = fixed {
+            if self.move_manual(id, time)? {
+                return Ok(());
+            }
+        }
         let columns = "time, device, serial, kind, value, unit, pulse, raw, copy";
         let sql = match fixed {
             Some(_) => format!("INSERT OR REPLACE INTO fixed_times ({columns}, fixed) SELECT {columns}, ?2 FROM readings WHERE rowid = ?1"),
@@ -146,18 +159,7 @@ impl Store {
 
     /// Deletes a reading written by hand. Readings from a meter are never deleted.
     pub fn delete_manual(&mut self, id: i64) -> Result<(), String> {
-        let mut delete = || -> rusqlite::Result<usize> {
-            let change = self.0.transaction()?;
-            let columns = "time, device, serial, kind, value, unit, pulse, raw, copy";
-            change.execute(
-                &format!("DELETE FROM fixed_times WHERE ({columns}) = (SELECT {columns} FROM readings WHERE rowid = ?1 AND device = ?2)"),
-                params![id, MANUAL],
-            )?;
-            let deleted = change.execute("DELETE FROM readings WHERE rowid = ?1 AND device = ?2", params![id, MANUAL])?;
-            change.commit()?;
-            Ok(deleted)
-        };
-        match delete() {
+        match self.0.execute("DELETE FROM readings WHERE rowid = ?1 AND device = ?2", params![id, MANUAL]) {
             Ok(1) => Ok(()),
             Ok(_) => Err("Solo se pueden borrar las mediciones anotadas a mano.".into()),
             Err(_) => Err("No pude borrarla. Quedó como estaba.".into()),
@@ -244,6 +246,11 @@ pub fn clock_error(new: &[&str], before: Option<&str>, now: &str) -> Option<i64>
     }
     let behind = (*times.iter().min()? - parse_time(before?)?).num_minutes();
     (behind < -TOLERANCE).then_some(behind)
+}
+
+/// False when either does not exist yet: a new file overwrites nothing.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
 }
 
 /// Letters and digits that are hard to confuse on paper: no I, L, O or U.
@@ -429,26 +436,64 @@ mod tests {
     }
 
     #[test]
-    fn readings_by_hand_are_checked_and_only_they_can_be_deleted() {
+    fn readings_by_hand_are_checked() {
         let now = "2026-01-05 14:00";
-        for (value, time) in [("", now), ("9", now), ("601", now), ("5,6", now), ("-90", now), ("100", "2026-01-05 14:01"), ("100", "ayer")] {
-            assert!(manual_glucose(value, time, now).is_err(), "{value} {time}");
+        for (value, time, message) in [
+            ("", now, "con números"), ("5,6", now, "con números"), ("-90", now, "con números"),
+            ("9", now, "entre 10 y 600"), ("601", now, "entre 10 y 600"),
+            ("100", "2026-01-05 14:01", "todavía no llegó"), ("100", "ayer", "no es válida"),
+        ] {
+            assert!(manual_glucose(value, time, now).unwrap_err().contains(message), "{value} {time}");
         }
+        for value in ["10", " 100 ", "600"] {
+            let r = manual_glucose(value, now, now).unwrap();
+            assert_eq!((r.value.as_str(), r.unit.as_str(), r.device.as_str()), (value.trim(), "mg/dL", MANUAL));
+        }
+    }
+
+    #[test]
+    fn readings_by_hand_can_be_moved_deleted_copied_and_exported() {
+        let by_hand = |time: &str| manual_glucose("100", time, "2026-01-05 14:00").unwrap();
         let folder = tempfile::tempdir().unwrap();
         let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
         let meter = store.insert(&[reading("2026-01-05 08:00", "100")]).unwrap()[0];
-        let hand = store.insert(&[manual_glucose(" 100 ", "2026-01-05 08:00", now).unwrap()]).unwrap()[0];
+        let hand = store.insert(&[by_hand("2026-01-05 08:00")]).unwrap()[0];
+        assert_eq!(store.add(&[by_hand("2026-01-05 08:00")]), Ok(0)); // already written
+
+        // Once moved, its old time is free and its new time is taken.
         store.fix_time(hand, Some("2026-01-05 09:00")).unwrap();
-        store.fix_time(meter, Some("2026-01-05 10:00")).unwrap();
-        assert!(store.delete_manual(meter).is_err());
-        assert_eq!(store.add(&[manual_glucose("100", "2026-01-05 08:00", now).unwrap()]), Ok(0)); // already written
-        assert_eq!(store.all().unwrap().len(), 2);
+        assert_eq!(store.add(&[by_hand("2026-01-05 09:00")]), Ok(0));
+        assert_eq!(store.add(&[by_hand("2026-01-05 08:00")]), Ok(1));
+        assert!(store.fix_time(hand, Some("2026-01-05 08:00")).unwrap_err().contains("otra igual"));
+        assert!(store.all().unwrap().iter().all(|s| s.fixed.is_none()));
+
+        let saved = store.all().unwrap();
+        let csv = String::from_utf8(to_csv(&saved).unwrap()).unwrap();
+        assert_eq!(csv.matches(",manual,").count(), 2);
+        let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
+        assert_eq!(other.merge(&saved), Ok(3));
+        assert_eq!(other.all().unwrap().iter().filter(|s| s.reading.device == MANUAL).count(), 2);
+
+        assert!(store.delete_manual(meter).unwrap_err().contains("a mano"));
         store.delete_manual(hand).unwrap();
-        let left = store.all().unwrap();
-        assert_eq!((left.len(), left[0].time()), (1, "2026-01-05 10:00"));
-        // Written again, it does not inherit the old correction.
-        store.insert(&[manual_glucose("100", "2026-01-05 08:00", now).unwrap()]).unwrap();
-        assert!(store.all().unwrap().iter().any(|s| s.time() == "2026-01-05 08:00"));
+        assert_eq!(store.all().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_same_file_is_recognized_by_any_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, other) = (folder.path().join("a.db"), folder.path().join("b.db"));
+        std::fs::write(&file, b"a").unwrap();
+        std::fs::write(&other, b"a").unwrap();
+        std::fs::create_dir(folder.path().join("sub")).unwrap();
+        assert!(same_file(&file, &folder.path().join("sub").join("..").join("a.db")));
+        assert!(!same_file(&file, &other));
+        assert!(!same_file(&file, &folder.path().join("new")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, folder.path().join("link")).unwrap();
+            assert!(same_file(&file, &folder.path().join("link")));
+        }
     }
 
     #[test]
