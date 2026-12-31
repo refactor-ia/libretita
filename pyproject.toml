@@ -22,3 +22,6 @@ build-backend = "hatchling.build"
 [tool.uv]
 # Same lockfile on every machine, and time for a malicious release to be noticed.
 exclude-newer = "7 days"
+
+[dependency-groups]
+dev = ["jinja2==2.10"]
