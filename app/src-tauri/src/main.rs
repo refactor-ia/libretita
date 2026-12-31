@@ -31,6 +31,7 @@ struct Shown {
     kind: String,
     value: String,
     unit: String,
+    manual: bool,
 }
 
 /// Opened on first use, so a keychain problem is shown on screen.
@@ -103,6 +104,7 @@ fn load(app: AppHandle, history: State<History>) -> Result<Vec<Shown>, String> {
             id: s.id,
             time: s.time().to_string(),
             meter_time: s.fixed.is_some().then(|| s.reading.time.clone()),
+            manual: s.reading.device == store::MANUAL,
             kind: s.reading.kind,
             value: s.reading.value,
             unit: s.reading.unit,
@@ -170,16 +172,23 @@ fn sync(app: AppHandle, history: State<History>) -> Result<Synced, String> {
     })
 }
 
+/// Returns false when that same reading was already written down.
+#[tauri::command(async)]
+fn write_down(app: AppHandle, history: State<History>, value: String, time: String) -> Result<bool, String> {
+    let reading = store::manual_glucose(&value, &time, &now())?;
+    history.with(&app, |store| Ok(store.add(&[reading])? == 1))
+}
+
+#[tauri::command(async)]
+fn delete_manual(app: AppHandle, history: State<History>, id: i64) -> Result<(), String> {
+    history.with(&app, |store| store.delete_manual(id))
+}
+
 /// `time` is "YYYY-MM-DD HH:MM", or nothing to go back to what the meter said.
 #[tauri::command(async)]
 fn fix_time(app: AppHandle, history: State<History>, id: i64, time: Option<String>) -> Result<(), String> {
     if let Some(time) = &time {
-        if store::parse_time(time).is_none() {
-            return Err("Esa fecha no es válida.".into());
-        }
-        if *time > now() {
-            return Err("Esa hora todavía no llegó.".into());
-        }
+        store::check_time(time, &now())?;
     }
     history.with(&app, |store| store.fix_time(id, time.as_deref()))
 }
@@ -265,7 +274,7 @@ fn main() {
         .manage(History::default())
         .invoke_handler(tauri::generate_handler![
             load, meter_connected, sync, has_old_history, import_old_history, export,
-            fix_time, needs_code, recovery_code, recover, save_backup, restore_backup
+            write_down, delete_manual, fix_time, needs_code, recovery_code, recover, save_backup, restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("could not start Libretita");

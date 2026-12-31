@@ -144,6 +144,25 @@ impl Store {
         }
     }
 
+    /// Deletes a reading written by hand. Readings from a meter are never deleted.
+    pub fn delete_manual(&mut self, id: i64) -> Result<(), String> {
+        let mut delete = || -> rusqlite::Result<usize> {
+            let change = self.0.transaction()?;
+            let columns = "time, device, serial, kind, value, unit, pulse, raw, copy";
+            change.execute(
+                &format!("DELETE FROM fixed_times WHERE ({columns}) = (SELECT {columns} FROM readings WHERE rowid = ?1 AND device = ?2)"),
+                params![id, MANUAL],
+            )?;
+            let deleted = change.execute("DELETE FROM readings WHERE rowid = ?1 AND device = ?2", params![id, MANUAL])?;
+            change.commit()?;
+            Ok(deleted)
+        };
+        match delete() {
+            Ok(1) => Ok(()),
+            _ => Err("Solo se pueden borrar las mediciones anotadas a mano.".into()),
+        }
+    }
+
     /// Adds the readings of a copy, and its corrections where this history has none.
     pub fn merge(&mut self, saved: &[Saved]) -> Result<usize, String> {
         let readings: Vec<Reading> = saved.iter().map(|s| s.reading.clone()).collect();
@@ -173,6 +192,32 @@ impl Store {
         };
         save().map_err(|_| "No pude guardar cuándo leí el medidor.".into())
     }
+}
+
+/// The device of a reading written by hand.
+pub const MANUAL: &str = "manual";
+
+/// The range most meters can show. Anything else is a typing mistake.
+pub fn manual_glucose(value: &str, time: &str, now: &str) -> Result<Reading, String> {
+    let number: u32 = value.trim().parse().map_err(|_| "Escribí el valor con números, sin coma.")?;
+    if !(10..=600).contains(&number) {
+        return Err("Ese valor no parece posible. Tiene que estar entre 10 y 600 mg/dL.".into());
+    }
+    check_time(time, now)?;
+    Ok(Reading {
+        time: time.into(), kind: "glucose".into(), value: number.to_string(), unit: "mg/dL".into(),
+        pulse: String::new(), device: MANUAL.into(), serial: String::new(), raw: String::new(),
+    })
+}
+
+pub fn check_time(time: &str, now: &str) -> Result<(), String> {
+    if parse_time(time).is_none() {
+        return Err("Esa fecha no es válida.".into());
+    }
+    if time > now {
+        return Err("Esa hora todavía no llegó.".into());
+    }
+    Ok(())
 }
 
 const TIME: &str = "%Y-%m-%d %H:%M";
@@ -366,6 +411,28 @@ mod tests {
         drop(store);
         assert_eq!(Store::open_read_only(&path, &key).unwrap().all().unwrap().len(), 1);
         assert_eq!(Store::open(&path, &key).unwrap().all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn readings_by_hand_are_checked_and_only_they_can_be_deleted() {
+        let now = "2026-01-05 14:00";
+        for (value, time) in [("", now), ("9", now), ("601", now), ("5,6", now), ("-90", now), ("100", "2026-01-05 14:01"), ("100", "ayer")] {
+            assert!(manual_glucose(value, time, now).is_err(), "{value} {time}");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
+        let meter = store.insert(&[reading("2026-01-05 08:00", "100")]).unwrap()[0];
+        let hand = store.insert(&[manual_glucose(" 100 ", "2026-01-05 08:00", now).unwrap()]).unwrap()[0];
+        store.fix_time(hand, Some("2026-01-05 09:00")).unwrap();
+        store.fix_time(meter, Some("2026-01-05 10:00")).unwrap();
+        assert!(store.delete_manual(meter).is_err());
+        assert_eq!(store.all().unwrap().len(), 2);
+        store.delete_manual(hand).unwrap();
+        let left = store.all().unwrap();
+        assert_eq!((left.len(), left[0].time()), (1, "2026-01-05 10:00"));
+        // Written again, it does not inherit the old correction.
+        store.insert(&[manual_glucose("100", "2026-01-05 08:00", now).unwrap()]).unwrap();
+        assert!(store.all().unwrap().iter().any(|s| s.time() == "2026-01-05 08:00"));
     }
 
     #[test]

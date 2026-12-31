@@ -4,6 +4,7 @@ import { api, example, inApp, points, type Point, type Reading } from "./data";
 import { FixTime, forField } from "./FixTime";
 import { Notebook } from "./Notebook";
 import { River } from "./River";
+import { WriteDown } from "./WriteDown";
 
 type Meter = { state: "waiting" | "reading" | "done" | "error"; text: string };
 const howLong = (minutes: number) => (minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`);
@@ -19,6 +20,7 @@ export function App() {
   const [view, setView] = useState<"curve" | "notebook" | "backup">("curve");
   const [locked, setLocked] = useState(false);
   const [codeKept, setCodeKept] = useState(() => localStorage.getItem("code-kept") === "yes");
+  const [writing, setWriting] = useState(false);
   const [editing, setEditing] = useState<Point | null>(null);
   const [clockError, setClockError] = useState<{ minutes: number; newest: number } | null>(null);
   const connected = useRef(false);
@@ -110,6 +112,7 @@ export function App() {
             <button aria-pressed={view === "notebook"} onClick={() => setView("notebook")}>Cuaderno</button>
           </div>
         )}
+        {inApp && !demo && !locked && readings && <button className="main write" onClick={() => setWriting(true)}>Anotar</button>}
         <nav>
           {inApp && !demo && !locked && <button className="quiet" onClick={() => setView("backup")}>Copia de seguridad</button>}
           {all.length > 0 && !demo && <button className="quiet" onClick={save}>Exportar</button>}
@@ -153,6 +156,7 @@ export function App() {
         : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} />
         : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
         : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} /> : <River all={all} light={light} />}
+      {writing && <WriteDown onClose={() => setWriting(false)} onSaved={reload} />}
       {editing && <FixTime key={editing.id} point={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </>
   );

@@ -46,12 +46,13 @@ export function Notebook({ all, onEdit }: { all: Point[]; onEdit?: (point: Point
                 {columns.map((c) => {
                   const cell = page.filter((p) => daysAgo(p.at) === daysAgo(day) && momentOf(p) === c.i);
                   return <td key={c.i} data-moment={c.label} className={cell.length ? "" : "nothing"}>{cell.length ? cell.map((p, k) => <span key={k}><strong>{p.value}</strong>
-                    {onEdit ? <button className="time" aria-label={`Corregir la hora: ${clock(p.at)}`} onClick={() => onEdit(p)}><time>{clock(p.at)}{p.meterTime && "*"}</time></button> : <time>{clock(p.at)}</time>}</span>) : <i>sin medir</i>}</td>;
+                    {onEdit ? <button className="time" aria-label={`Corregir la hora: ${clock(p.at)}`} onClick={() => onEdit(p)}><time>{clock(p.at)}{p.meterTime && "*"}{p.manual && " ✎"}</time></button> : <time>{clock(p.at)}{p.manual && " ✎"}</time>}</span>) : <i>sin medir</i>}</td>;
                 })}
               </tr>
             ))}
           </tbody>
         </table>
+        {page.some((p) => p.manual) && <p className="footnote">✎ Anotada a mano.</p>}
         {page.some((p) => p.meterTime) && <p className="footnote">* Hora corregida por vos.</p>}
       </div>
     </main>
