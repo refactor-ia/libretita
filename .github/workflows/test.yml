@@ -68,6 +68,8 @@ jobs:
     steps:
       - if: github.event_name == 'pull_request' # Only a pull request has changes to compare.
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-scopes: runtime, development, unknown # The default is only runtime.
 
   # The single check to require before merging. Anything but success counts as failure.
   result:
