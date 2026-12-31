@@ -48,7 +48,7 @@ export function Notebook({ all, onEdit, onDoubt }: { all: Point[]; onEdit?: (poi
                 {columns.map((c) => {
                   const cell = page.filter((p) => dayOf(p) === daysAgo(day) && momentOf(p) === c.i);
                   return <td key={c.i} data-moment={c.label} className={cell.length ? "" : "nothing"}>{cell.length ? cell.map((p, k) => <span key={k}><strong>{p.value}</strong>
-                    {onEdit ? <button className="time" aria-label={`Corregir la hora: ${clock(p.at)}`} onClick={() => onEdit(p)}><time>{clock(p.at)}{p.meterTime && "*"}{p.doubtful && " ?"}{p.manual && " ✎"}</time></button> : <time>{clock(p.at)}{p.doubtful && " ?"}{p.manual && " ✎"}</time>}</span>) : <i>sin medir</i>}</td>;
+                    {onEdit ? <button className="time" aria-label={`Corregir la hora: ${clock(p.at)}${p.manual ? ", anotada a mano" : ""}${p.doubtful ? ", dudosa" : ""}${p.meterTime ? ", corregida" : ""}`} onClick={() => onEdit(p)}><time>{clock(p.at)}{p.meterTime && "*"}{p.doubtful && " ?"}{p.manual && " ✎"}</time></button> : <time>{clock(p.at)}{p.doubtful && " ?"}{p.manual && " ✎"}</time>}</span>) : <i>sin medir</i>}</td>;
                 })}
               </tr>
             ))}

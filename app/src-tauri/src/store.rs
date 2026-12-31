@@ -1,4 +1,4 @@
-//! Encrypted history. Saved readings are never changed or removed.
+//! Encrypted history. What a meter said is never changed or removed; only handwritten readings can be.
 use crate::Reading;
 use chrono::NaiveDateTime;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -150,7 +150,10 @@ impl Store {
         self.0
             .execute("UPDATE readings SET time = ?2 WHERE rowid = ?1 AND device = ?3", params![id, time, MANUAL])
             .map(|changed| changed == 1)
-            .map_err(|_| "Ya tenés otra igual anotada a esa hora.".into())
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => "Ya tenés otra igual anotada a esa hora.".into(),
+                _ => "No pude corregir la hora. Quedó como estaba.".into(),
+            })
     }
 
     /// Corrects the time of one reading, or goes back to the meter's time with `None`.
@@ -247,7 +250,11 @@ pub const MANUAL: &str = "manual";
 
 /// The range most meters can show. Anything else is a typing mistake.
 pub fn manual_glucose(value: &str, time: &str, now: &str) -> Result<Reading, String> {
-    let number: u32 = value.trim().parse().map_err(|_| "Escribí el valor con números, sin coma.")?;
+    if value.contains([',', '.']) {
+        // "5,6" is mmol/L. Asking for "no comma" would turn it into 56 mg/dL.
+        return Err("Libretita anota en mg/dL, sin decimales. Si tu medidor muestra mmol/L, no lo anotes acá: todavía no lo convierte.".into());
+    }
+    let number: u32 = value.trim().parse().map_err(|_| "Escribí el valor solo con números.")?;
     if !(10..=600).contains(&number) {
         return Err("Ese valor no parece posible. Tiene que estar entre 10 y 600 mg/dL.".into());
     }
@@ -340,7 +347,8 @@ pub fn from_csv(data: &[u8]) -> Result<Vec<Reading>, String> {
     // A spreadsheet can rewrite dates and numbers when it saves the file.
     let known = |r: &Reading| {
         parse_time(&r.time).is_some()
-            && [("glucose", "0011"), ("glucose_control", "0022")].contains(&(r.kind.as_str(), r.raw.as_str()))
+            && ["glucose", "glucose_control"].contains(&r.kind.as_str())
+            && (r.device != "vivachek-ino" || r.raw == if r.kind == "glucose" { "0011" } else { "0022" })
             && r.unit == "mg/dL"
             && r.value.parse::<u16>().is_ok()
     };
@@ -354,7 +362,7 @@ pub fn to_csv(saved: &[Saved]) -> Result<Vec<u8>, String> {
     write([&FIELDS[..], &["meter_time", "doubtful_time"]].concat())?;
     for s in saved {
         let r = &s.reading;
-        write(vec![s.time(), &r.kind, &r.value, &r.unit, &r.pulse, &r.device, &r.serial, &r.raw, &r.time, if s.doubtful { "yes" } else { "" }])?;
+        write(vec![s.time(), &r.kind, &r.value, &r.unit, &r.pulse, &r.device, &r.serial, &r.raw, if r.device == MANUAL { "" } else { &r.time }, if s.doubtful { "yes" } else { "" }])?;
     }
     file.into_inner().map_err(|_| "No pude preparar el archivo.".into())
 }
@@ -478,7 +486,7 @@ mod tests {
     fn readings_by_hand_are_checked() {
         let now = "2026-01-05 14:00";
         for (value, time, message) in [
-            ("", now, "con números"), ("5,6", now, "con números"), ("-90", now, "con números"),
+            ("", now, "solo con números"), ("5,6", now, "mmol/L"), ("5.6", now, "mmol/L"), ("-90", now, "solo con números"),
             ("9", now, "entre 10 y 600"), ("601", now, "entre 10 y 600"),
             ("100", "2026-01-05 14:01", "todavía no llegó"), ("100", "ayer", "no es válida"),
         ] {
@@ -508,7 +516,7 @@ mod tests {
 
         let saved = store.all().unwrap();
         let csv = String::from_utf8(to_csv(&saved).unwrap()).unwrap();
-        assert_eq!(csv.matches(",manual,").count(), 2);
+        assert_eq!(csv.matches(",manual,,,,\r\n").count(), 2); // no serial, raw or meter time
         let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
         assert_eq!(other.merge(&saved), Ok(3));
         assert_eq!(other.all().unwrap().iter().filter(|s| s.reading.device == MANUAL).count(), 2);
@@ -584,6 +592,7 @@ mod tests {
     #[test]
     fn damaged_csv_files_are_rejected() {
         let readings = [reading("2026-01-02 08:00", "110"), reading("2026-01-01 08:00", "100")];
+        let readings = readings.map(|r| Reading { device: "vivachek-ino".into(), ..r });
         let mut file = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(vec![]);
         readings.iter().for_each(|r| file.serialize(r).unwrap());
         let file = file.into_inner().unwrap();

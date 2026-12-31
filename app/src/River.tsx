@@ -106,7 +106,7 @@ export function River({ all, light }: { all: Point[]; light: boolean }) {
   const point = data[index];
   const stats = summary(data.map((p) => p.value));
   const day = daysAgo(point.at);
-  const spoken = `${longDay(point.at)} a las ${clock(point.at)}`;
+  const spoken = `${longDay(point.at)} a las ${clock(point.at)}${point.manual ? ", anotada a mano" : ""}${point.doubtful ? ", hora dudosa" : ""}`;
   function follow(event: React.PointerEvent<HTMLCanvasElement>) {
     const [at, width] = [event.nativeEvent.offsetX, event.currentTarget.clientWidth];
     const far = (p: Point) => Math.abs(x(p, width) - at);
