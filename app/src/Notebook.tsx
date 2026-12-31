@@ -13,7 +13,7 @@ export function Notebook({ all }: { all: Point[] }) {
   const page = all.filter((p) => weekOf(p) === week);
   const days = Array.from({ length: 7 }, (_, i) => {
     const day = new Date();
-    day.setDate(day.getDate() - week * 7 - i);
+    day.setDate(day.getDate() - week * 7 - (6 - i)); // written from top to bottom, like on paper
     return day;
   });
   const columns = MOMENTS.map((m, i) => ({ ...m, i })).filter((m) => m.i > 0 || page.some((p) => momentOf(p) === 0));
@@ -23,7 +23,7 @@ export function Notebook({ all }: { all: Point[] }) {
     <main className="notebook">
       <aside>
         <h1>{week === 0 ? "Esta semana." : week === 1 ? "La semana pasada." : `Hace ${week} semanas.`}</h1>
-        <p>{shortDay(days[6])} al {shortDay(days[0])}</p>
+        <p>{shortDay(days[0])} al {shortDay(days[6])}</p>
         <div className="turn">
           <button aria-label="Semana anterior" disabled={week >= oldest} onClick={() => setWeek(week + 1)}>←</button>
           <button aria-label="Semana siguiente" disabled={week === 0} onClick={() => setWeek(week - 1)}>→</button>
