@@ -34,7 +34,15 @@ The code is in `src/libretita/`: `drivers/` talks to meters, `model.py` defines 
 4. **Pull request.** Use a branch like `fix/short-name` and one topic per pull request. Fill in the template, with `Closes #<number>`. Update the documentation in the same pull request.
 5. **Review.** On the exact commit to be merged, run the [Cortex](https://github.com/refactor-ia/cortex) roles: requirements, test design, exploratory, adversarial, test evidence, evidence audit, maintainer review and maintainer delivery. If you cannot run them, say so and leave the review to the maintainer. `cortex qa run` is optional.
 6. **Evidence.** Before merging, comment on the pull request with each role, the model that answered and its verdict; each check with its result and link; and what was not proven. A new commit needs new evidence.
-7. **Merge.** Only the maintainer, or an agent they authorized, merges. Then check that `main` is green.
+7. **Merge.** Only the maintainer, or an agent they authorized, merges. If the change is critical, show the maintainer the evidence and wait for their decision. If it is not, an authorized agent may merge and then show the evidence of the work done. Either way, check that `main` is green afterwards.
+
+A change is **critical** when it touches any of these. When in doubt, it is critical.
+
+- how readings are read, stored, converted, exported or deleted
+- what is sent to a meter
+- privacy, security, permissions or the checks that protect them
+- a mandatory rule, or a format or command that people already use
+- a new dependency in what people install, a release, money, or anything that cannot be undone
 
 ## When to stop
 
