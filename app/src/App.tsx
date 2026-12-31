@@ -1,0 +1,129 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, example, inApp, points, type Reading } from "./data";
+import { Notebook } from "./Notebook";
+import { River } from "./River";
+
+type Meter = { state: "waiting" | "reading" | "done" | "error"; text: string };
+const WAITING: Meter = { state: "waiting", text: "Esperando tu medidor" };
+
+export function App() {
+  const [readings, setReadings] = useState<Reading[] | null>(null);
+  const [demo, setDemo] = useState(!inApp);
+  const [meter, setMeter] = useState(WAITING);
+  const [oldHistory, setOldHistory] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [light, setLight] = useState(() => localStorage.getItem("theme") === "light");
+  const [notebook, setNotebook] = useState(false);
+  const connected = useRef(false);
+
+  const attempt = useCallback(async (work: () => Promise<string | null>) => {
+    try {
+      const text = await work();
+      setNotice(text ? { text } : null);
+    } catch (error) {
+      setNotice({ text: String(error), bad: true });
+    }
+  }, []);
+
+  const sync = useCallback(async () => {
+    setMeter({ state: "reading", text: "Leyendo tu medidor" });
+    try {
+      const added = await api.sync();
+      setReadings(await api.load());
+      setDemo(false);
+      setMeter({ state: "done", text: added === 0 ? "Todo al día" : added === 1 ? "1 medición nueva" : `${added} mediciones nuevas` });
+    } catch (error) {
+      setMeter({ state: "error", text: String(error) });
+    }
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+    localStorage.setItem("theme", light ? "light" : "dark");
+  }, [light]);
+
+  useEffect(() => {
+    if (!inApp) return;
+    void attempt(async () => {
+      setReadings(await api.load());
+      setOldHistory(await api.hasOldHistory());
+      return null;
+    });
+    // Plugging the meter in is enough: it is read once per connection.
+    let stopped = false;
+    const watch = async () => {
+      const now = await api.meterConnected().catch(() => false);
+      if (now && !connected.current) {
+        connected.current = true;
+        await sync();
+      } else if (!now && connected.current) {
+        connected.current = false;
+        setMeter(WAITING);
+      }
+      if (!stopped) setTimeout(watch, 1500);
+    };
+    void watch();
+    return () => void (stopped = true);
+  }, [attempt, sync]);
+
+  const bringOld = () => attempt(async () => {
+    const added = await api.importOldHistory();
+    setReadings(await api.load());
+    return added ? `Listo: traje ${added} mediciones. Tu archivo anterior quedó igual.` : "Ya estaban todas acá.";
+  });
+  const save = () => attempt(async () => ((await api.exportCsv()) ? "Archivo guardado. Ese archivo no está cifrado: cuidalo." : null));
+
+  const all = useMemo(() => points(demo ? example() : (readings ?? [])), [demo, readings]);
+  return (
+    <>
+      <header>
+        <span className="brand">libretita<i>_</i></span>
+        <div className={`meter ${meter.state}`} role="status">
+          <span className="light" />
+          {demo && !inApp ? "Ejemplo" : meter.text}
+          {meter.state === "error" && <button className="link" onClick={sync}>Probar de nuevo</button>}
+        </div>
+        {all.length > 0 && (
+          <div className="switch views" role="group" aria-label="Vista">
+            <button aria-pressed={!notebook} onClick={() => setNotebook(false)}>Curva</button>
+            <button aria-pressed={notebook} onClick={() => setNotebook(true)}>Cuaderno</button>
+          </div>
+        )}
+        <nav>
+          {all.length > 0 && !demo && <button className="quiet" onClick={save}>Exportar</button>}
+          {all.length > 0 && notebook && <button className="quiet" onClick={() => window.print()}>Imprimir</button>}
+          <button className="quiet" onClick={() => setLight(!light)}>{light ? "Modo oscuro" : "Modo claro"}</button>
+        </nav>
+      </header>
+      <div className="notices">
+        {demo && (
+          <p className="notice example">
+            Estos datos son inventados.
+            {inApp && <button className="link" onClick={() => setDemo(false)}>Salir del ejemplo</button>}
+          </p>
+        )}
+        {notice && (
+          <p className={`notice ${notice.bad ? "bad" : ""}`} role="alert">
+            {notice.text}<button className="link" onClick={() => setNotice(null)}>Cerrar</button>
+          </p>
+        )}
+      </div>
+      {all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
+        : notebook ? <Notebook all={all} /> : <River all={all} light={light} />}
+    </>
+  );
+}
+
+function Welcome({ oldHistory, bringOld, demo }: { oldHistory: boolean; bringOld: () => void; demo: () => void }) {
+  return (
+    <main className="welcome">
+      <h1>Conectá tu medidor y se anota <em>solo.</em></h1>
+      <p>Enchufalo a esta computadora con un cable USB de datos. Cuando la pantalla del medidor diga PC, Libretita copia tus mediciones.</p>
+      <p className="small">Tu historial queda cifrado en esta computadora. No se envía a ningún lado.</p>
+      <div className="actions">
+        {oldHistory && <button className="main" onClick={bringOld}>Traer mi historial anterior</button>}
+        <button className={oldHistory ? "second" : "main"} onClick={demo}>Ver un ejemplo</button>
+      </div>
+    </main>
+  );
+}

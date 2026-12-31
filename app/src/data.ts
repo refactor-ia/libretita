@@ -1,0 +1,43 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export type Reading = { time: string; kind: string; value: string; unit: string };
+export type Point = { at: Date; value: number; unit: string };
+
+export const inApp = isTauri();
+export const api = {
+  load: () => invoke<Reading[]>("load"),
+  meterConnected: () => invoke<boolean>("meter_connected"),
+  sync: () => invoke<number>("sync"),
+  hasOldHistory: () => invoke<boolean>("has_old_history"),
+  importOldHistory: () => invoke<number>("import_old_history"),
+  exportCsv: () => invoke<boolean>("export"),
+};
+
+/** Oldest first. Control solution tests the meter, not the person, so it is left out. */
+export function points(readings: Reading[]): Point[] {
+  return readings
+    .filter((r) => r.kind === "glucose")
+    .map((r) => ({ at: new Date(r.time.replace(" ", "T")), value: Number(r.value), unit: r.unit }))
+    .reverse();
+}
+
+/** Invented readings for the example. They are never saved. */
+export function example(): Reading[] {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const readings: Reading[] = [];
+  for (let day = 0; day < 90; day++) {
+    for (const [hour, base] of [[7, 98], [13, 128], [17, 108], [21, 134]]) {
+      if (random() < 0.3) continue;
+      const at = new Date();
+      at.setDate(at.getDate() - day);
+      at.setHours(hour, Math.floor(random() * 60), 0, 0);
+      if (at > new Date()) continue;
+      const value = Math.round(base + 10 * Math.sin(day / 9) + (random() + random() - 1) * 26);
+      const two = (n: number) => String(n).padStart(2, "0");
+      const date = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+      readings.push({ time: `${date} ${two(at.getHours())}:${two(at.getMinutes())}`, kind: "glucose", value: String(value), unit: "mg/dL" });
+    }
+  }
+  return readings.sort((a, b) => (a.time < b.time ? 1 : -1));
+}
