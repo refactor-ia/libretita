@@ -159,7 +159,8 @@ impl Store {
         };
         match delete() {
             Ok(1) => Ok(()),
-            _ => Err("Solo se pueden borrar las mediciones anotadas a mano.".into()),
+            Ok(_) => Err("Solo se pueden borrar las mediciones anotadas a mano.".into()),
+            Err(_) => Err("No pude borrarla. Quedó como estaba.".into()),
         }
     }
 
@@ -426,6 +427,7 @@ mod tests {
         store.fix_time(hand, Some("2026-01-05 09:00")).unwrap();
         store.fix_time(meter, Some("2026-01-05 10:00")).unwrap();
         assert!(store.delete_manual(meter).is_err());
+        assert_eq!(store.add(&[manual_glucose("100", "2026-01-05 08:00", now).unwrap()]), Ok(0)); // already written
         assert_eq!(store.all().unwrap().len(), 2);
         store.delete_manual(hand).unwrap();
         let left = store.all().unwrap();

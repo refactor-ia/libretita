@@ -9,6 +9,7 @@ export function FixTime({ point, onClose, onSaved }: { point: Point; onClose: ()
   const dialog = useRef<HTMLDialogElement>(null);
   const [time, setTime] = useState(forField(point.at));
   const [problem, setProblem] = useState("");
+  const [deleting, setDeleting] = useState(false);
   useEffect(() => dialog.current!.showModal(), []);
   const save = (value: string | null) => run(() => api.fixTime(point.id, value));
   async function run(work: () => Promise<void>) {
@@ -32,7 +33,7 @@ export function FixTime({ point, onClose, onSaved }: { point: Point; onClose: ()
           <button className="main">Guardar</button>
           <button type="button" className="second" onClick={onClose}>Cancelar</button>
           {point.meterTime && <button type="button" className="link" onClick={() => save(null)}>Volver a la {point.manual ? "primera" : "del medidor"}</button>}
-          {point.manual && <button type="button" className="link" onClick={() => run(() => api.deleteManual(point.id))}>Borrar esta medición</button>}
+          {point.manual && <button type="button" className="link" onClick={() => (deleting ? run(() => api.deleteManual(point.id)) : setDeleting(true))}>{deleting ? "Sí, borrarla para siempre" : "Borrar esta medición"}</button>}
         </div>
       </form>
     </dialog>

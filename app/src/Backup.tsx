@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./data";
 
-type Props = { onRestored: () => Promise<void>; onKept: () => void };
+type Props = { onRestored: () => Promise<void>; onKept: () => void; bringOld?: () => void };
 
 function CodeForm({ action, onSubmit }: { action: string; onSubmit: (code: string) => Promise<string> }) {
   const [code, setCode] = useState("");
@@ -36,7 +36,7 @@ export function Recover({ onRestored }: { onRestored: () => Promise<void> }) {
   );
 }
 
-export function Backup({ onRestored, onKept }: Props) {
+export function Backup({ onRestored, onKept, bringOld }: Props) {
   const [code, setCode] = useState("");
   const [message, setMessage] = useState("");
   useEffect(() => void api.recoveryCode().then(setCode, (error) => setMessage(String(error))), []);
@@ -71,6 +71,13 @@ export function Backup({ onRestored, onKept }: Props) {
           return added === 0 ? "Ya tenías todas esas mediciones." : `Listo: sumé ${added} mediciones.`;
         }} />
       </section>
+      {bringOld && (
+        <section>
+          <h2>Traer el historial del comando.</h2>
+          <p>Encontré el archivo que guardaba la versión anterior de Libretita. Sumo lo que falte y lo dejo como está.</p>
+          <button className="second" onClick={bringOld}>Traer mi historial anterior</button>
+        </section>
+      )}
     </main>
   );
 }

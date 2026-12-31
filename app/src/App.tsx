@@ -153,7 +153,7 @@ export function App() {
         )}
       </div>
       {locked ? <Recover onRestored={reload} />
-        : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} />
+        : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} bringOld={oldHistory ? bringOld : undefined} />
         : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
         : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} /> : <River all={all} light={light} />}
       {writing && <WriteDown onClose={() => setWriting(false)} onSaved={reload} />}
