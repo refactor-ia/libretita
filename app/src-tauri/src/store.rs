@@ -1,6 +1,6 @@
 //! Encrypted history. Saved readings are never changed or removed.
 use crate::Reading;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -38,6 +38,17 @@ impl Store {
         open().map(Self).map_err(|_| "No pude abrir tu historial con la clave guardada. No lo toqué.".into())
     }
 
+    /// Opens a history that must already exist, without changing the file.
+    pub fn open_read_only(path: &Path, key: &str) -> Result<Self, String> {
+        let open = || -> rusqlite::Result<Connection> {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.pragma_update(None, "key", format!("x'{key}'"))?;
+            db.query_row("SELECT count(*) FROM readings", [], |_| Ok(()))?;
+            Ok(db)
+        };
+        open().map(Self).map_err(|_| "Ese código no abre este historial. Revisalo y probá de nuevo.".into())
+    }
+
     /// Adds only what is missing, all or nothing, and returns how many were new.
     pub fn add(&mut self, readings: &[Reading]) -> Result<usize, String> {
         let mut save = || -> rusqlite::Result<usize> {
@@ -71,6 +82,40 @@ impl Store {
         };
         load().map_err(|_| "No pude leer tu historial.".into())
     }
+}
+
+/// Letters and digits that are hard to confuse on paper: no I, L, O or U.
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// The recovery code is the key itself, written in groups of four.
+pub fn code_from_key(key: &str) -> String {
+    let mut bits: String = key.chars().filter_map(|c| c.to_digit(16)).map(|d| format!("{d:04b}")).collect();
+    while bits.len() % 5 != 0 {
+        bits.push('0');
+    }
+    let letters: Vec<char> = (0..bits.len() / 5)
+        .map(|i| ALPHABET[usize::from_str_radix(&bits[i * 5..i * 5 + 5], 2).expect("five bits")] as char)
+        .collect();
+    letters.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+}
+
+/// Accepts lower case, spaces and the usual mix-ups (O for 0, I or L for 1).
+pub fn key_from_code(code: &str) -> Result<String, String> {
+    let wrong = "El código no está completo o tiene un error. Son 13 grupos de 4.";
+    let mut bits = String::new();
+    for c in code.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+        let c = match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        };
+        let value = ALPHABET.iter().position(|a| *a as char == c).ok_or(wrong)?;
+        bits.push_str(&format!("{value:05b}"));
+    }
+    if bits.len() != 260 || !bits.ends_with("0000") {
+        return Err(wrong.into());
+    }
+    Ok((0..64).map(|i| format!("{:x}", u8::from_str_radix(&bits[i * 4..i * 4 + 4], 2).expect("four bits"))).collect())
 }
 
 /// Reads the file saved by the `libretita` command. Rejects it whole if anything is off.
@@ -129,6 +174,46 @@ mod tests {
         assert!(Store::open(&path, &"cd".repeat(32)).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), file);
         assert_eq!(Store::open(&path, &"ab".repeat(32)).unwrap().all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_recovery_code_is_the_key() {
+        let key = "0123456789abcdef".repeat(4);
+        let code = code_from_key(&key);
+        assert_eq!((code.len(), code.split('-').count()), (64, 13));
+        assert_eq!(key_from_code(&code), Ok(key.clone()));
+        assert_eq!(key_from_code(&code.to_lowercase().replace('-', " ").replace('0', "o").replace('1', "l")), Ok(key));
+        for bad in ["", "ABCD", &code[..63], &format!("{code}0"), &code.replace('0', "U")] {
+            assert!(key_from_code(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn a_backup_opens_elsewhere_only_with_its_code_and_is_not_changed() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, copy) = (folder.path().join("a.db"), folder.path().join("copy.libretita"));
+        let key = "ab".repeat(32);
+        Store::open(&path, &key).unwrap().add(&[reading("2026-01-01 08:00", "100")]).unwrap();
+        std::fs::copy(&path, &copy).unwrap();
+        let before = std::fs::read(&copy).unwrap();
+
+        let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
+        other.add(&[reading("2026-01-02 08:00", "110")]).unwrap();
+        let backup = Store::open_read_only(&copy, &key_from_code(&code_from_key(&key)).unwrap()).unwrap();
+        assert_eq!(other.add(&backup.all().unwrap()), Ok(1));
+        assert_eq!(other.all().unwrap().len(), 2);
+
+        assert!(Store::open_read_only(&copy, &"cd".repeat(32)).is_err());
+        let (empty, damaged) = (folder.path().join("empty"), folder.path().join("damaged"));
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&damaged, &before[..before.len() / 2]).unwrap();
+        for file in [&empty, &damaged] {
+            let content = std::fs::read(file).unwrap();
+            assert!(Store::open_read_only(file, &key).and_then(|store| store.all()).is_err());
+            assert_eq!(std::fs::read(file).unwrap(), content);
+        }
+        assert!(Store::open_read_only(&folder.path().join("missing"), &key).is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), before);
     }
 
     #[test]

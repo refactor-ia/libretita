@@ -39,18 +39,28 @@ impl History {
     fn with<T>(&self, app: &AppHandle, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
         let mut store = self.0.lock().map_err(|_| "Algo falló. Cerrá Libretita y volvé a abrirla.")?;
         if store.is_none() {
-            let folder = app.path().app_data_dir().map_err(|_| "No encuentro dónde guardar tu historial.")?;
-            fs::create_dir_all(&folder).map_err(|_| "No pude crear la carpeta de tu historial.")?;
-            let path = folder.join("libretita.db");
+            let path = history_file(app)?;
             *store = Some(Store::open(&path, &key(path.exists())?)?);
         }
         work(store.as_mut().expect("just opened"))
     }
 }
 
+fn history_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let folder = app.path().app_data_dir().map_err(|_| "No encuentro dónde guardar tu historial.")?;
+    fs::create_dir_all(&folder).map_err(|_| "No pude crear la carpeta de tu historial.")?;
+    Ok(folder.join("libretita.db"))
+}
+
+fn keychain() -> Result<keyring::Entry, String> {
+    keyring::Entry::new("Libretita", "historial").map_err(|_| DENIED.into())
+}
+
+const DENIED: &str = "No pude usar el llavero de tu computadora, donde se guarda la clave de tu historial.";
+
 fn key(history_exists: bool) -> Result<String, String> {
-    let denied = "No pude usar el llavero de tu computadora, donde se guarda la clave de tu historial.";
-    let entry = keyring::Entry::new("Libretita", "historial").map_err(|_| denied)?;
+    let denied = DENIED;
+    let entry = keychain()?;
     match entry.get_password() {
         Ok(key) => Ok(key),
         // A new key would not open the old history, so never replace a lost one.
@@ -146,12 +156,62 @@ fn export(app: AppHandle, history: State<History>) -> Result<bool, String> {
     Ok(true)
 }
 
+/// True when there is a history but the keychain no longer has its key.
+#[tauri::command(async)]
+fn needs_code(app: AppHandle) -> Result<bool, String> {
+    Ok(history_file(&app)?.exists() && matches!(keychain()?.get_password(), Err(keyring::Error::NoEntry)))
+}
+
+#[tauri::command(async)]
+fn recovery_code(app: AppHandle, history: State<History>) -> Result<String, String> {
+    history.with(&app, |_| Ok(()))?; // makes sure the key exists and opens the history
+    Ok(store::code_from_key(&key(true)?))
+}
+
+/// Puts a lost key back. The code is stored only after it opened the history.
+#[tauri::command(async)]
+fn recover(app: AppHandle, code: String) -> Result<(), String> {
+    let key = store::key_from_code(&code)?;
+    Store::open_read_only(&history_file(&app)?, &key)?;
+    match keychain()?.get_password() {
+        Err(keyring::Error::NoEntry) => keychain()?.set_password(&key).map_err(|_| DENIED.into()),
+        _ => Err("Tu historial ya tiene su clave. No cambié nada.".into()),
+    }
+}
+
+/// The copy is as encrypted as the original.
+#[tauri::command(async)]
+fn save_backup(app: AppHandle, history: State<History>) -> Result<bool, String> {
+    let name = "mi-historial.libretita";
+    let Some(file) = app.dialog().file().set_file_name(name).add_filter("Libretita", &["libretita"]).blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
+    let source = history_file(&app)?;
+    history.with(&app, |_| fs::copy(&source, path).map_err(|_| "No pude guardar la copia.".into()))?;
+    Ok(true)
+}
+
+/// Adds the readings of a copy to this history. Nothing is replaced or removed.
+#[tauri::command(async)]
+fn restore_backup(app: AppHandle, history: State<History>, code: String) -> Result<Option<usize>, String> {
+    let key = store::key_from_code(&code)?;
+    let Some(file) = app.dialog().file().add_filter("Libretita", &["libretita"]).blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(|_| "No pude abrir ese archivo.")?;
+    let readings = Store::open_read_only(&path, &key)?.all()?;
+    history.with(&app, |store| store.add(&readings)).map(Some)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(History::default())
         .invoke_handler(tauri::generate_handler![
-            load, meter_connected, sync, has_old_history, import_old_history, export
+            load, meter_connected, sync, has_old_history, import_old_history, export,
+            needs_code, recovery_code, recover, save_backup, restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("could not start Libretita");

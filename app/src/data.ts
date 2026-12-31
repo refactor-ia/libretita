@@ -11,6 +11,11 @@ export const api = {
   hasOldHistory: () => invoke<boolean>("has_old_history"),
   importOldHistory: () => invoke<number>("import_old_history"),
   exportCsv: () => invoke<boolean>("export"),
+  needsCode: () => invoke<boolean>("needs_code"),
+  recoveryCode: () => invoke<string>("recovery_code"),
+  recover: (code: string) => invoke<void>("recover", { code }),
+  saveBackup: () => invoke<boolean>("save_backup"),
+  restoreBackup: (code: string) => invoke<number | null>("restore_backup", { code }),
 };
 
 /** Oldest first. Control solution tests the meter, not the person, so it is left out. */

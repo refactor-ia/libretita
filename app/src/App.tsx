@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Backup, Recover } from "./Backup";
 import { api, example, inApp, points, type Reading } from "./data";
 import { Notebook } from "./Notebook";
 import { River } from "./River";
@@ -13,7 +14,9 @@ export function App() {
   const [oldHistory, setOldHistory] = useState(false);
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
   const [light, setLight] = useState(() => localStorage.getItem("theme") === "light");
-  const [notebook, setNotebook] = useState(false);
+  const [view, setView] = useState<"curve" | "notebook" | "backup">("curve");
+  const [locked, setLocked] = useState(false);
+  const [codeKept, setCodeKept] = useState(() => localStorage.getItem("code-kept") === "yes");
   const connected = useRef(false);
 
   const attempt = useCallback(async (work: () => Promise<string | null>) => {
@@ -45,6 +48,9 @@ export function App() {
   useEffect(() => {
     if (!inApp) return;
     void attempt(async () => {
+      const lost = await api.needsCode();
+      setLocked(lost);
+      if (lost) return null;
       setReadings(await api.load());
       setOldHistory(await api.hasOldHistory());
       return null;
@@ -66,6 +72,16 @@ export function App() {
     return () => void (stopped = true);
   }, [attempt, sync]);
 
+  const reload = async () => {
+    setReadings(await api.load());
+    setDemo(false);
+    setLocked(false);
+  };
+  const keepCode = () => {
+    localStorage.setItem("code-kept", "yes");
+    setCodeKept(true);
+    setView("curve");
+  };
   const bringOld = () => attempt(async () => {
     const added = await api.importOldHistory();
     setReadings(await api.load());
@@ -85,13 +101,14 @@ export function App() {
         </div>
         {all.length > 0 && (
           <div className="switch views" role="group" aria-label="Vista">
-            <button aria-pressed={!notebook} onClick={() => setNotebook(false)}>Curva</button>
-            <button aria-pressed={notebook} onClick={() => setNotebook(true)}>Cuaderno</button>
+            <button aria-pressed={view === "curve"} onClick={() => setView("curve")}>Curva</button>
+            <button aria-pressed={view === "notebook"} onClick={() => setView("notebook")}>Cuaderno</button>
           </div>
         )}
         <nav>
+          {inApp && !demo && !locked && <button className="quiet" onClick={() => setView("backup")}>Copia de seguridad</button>}
           {all.length > 0 && !demo && <button className="quiet" onClick={save}>Exportar</button>}
-          {all.length > 0 && notebook && <button className="quiet" onClick={() => window.print()}>Imprimir</button>}
+          {all.length > 0 && view === "notebook" && <button className="quiet" onClick={() => window.print()}>Imprimir</button>}
           <button className="quiet" onClick={() => setLight(!light)}>{light ? "Modo oscuro" : "Modo claro"}</button>
         </nav>
       </header>
@@ -102,14 +119,22 @@ export function App() {
             {inApp && <button className="link" onClick={() => setDemo(false)}>Salir del ejemplo</button>}
           </p>
         )}
+        {inApp && !demo && !codeKept && all.length > 0 && view !== "backup" && (
+          <p className="notice">
+            Para no perder tu historial si algo le pasa a esta computadora, guardá un código y una copia.
+            <button className="link" onClick={() => setView("backup")}>Hacerlo ahora</button>
+          </p>
+        )}
         {notice && (
           <p className={`notice ${notice.bad ? "bad" : ""}`} role="alert">
             {notice.text}<button className="link" onClick={() => setNotice(null)}>Cerrar</button>
           </p>
         )}
       </div>
-      {all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
-        : notebook ? <Notebook all={all} /> : <River all={all} light={light} />}
+      {locked ? <Recover onRestored={reload} />
+        : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} />
+        : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
+        : view === "notebook" ? <Notebook all={all} /> : <River all={all} light={light} />}
     </>
   );
 }

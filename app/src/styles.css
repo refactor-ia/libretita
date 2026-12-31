@@ -61,12 +61,16 @@ html[data-theme="light"] .page { --paper: var(--light-100); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .main, .second { padding: 14px 24px; font-size: 17px; font-weight: 500; transition: transform var(--duration-hover) var(--ease-out-expo), background var(--duration-hover), color var(--duration-hover), box-shadow var(--duration-hover); }
 .main { background: var(--button-background); color: var(--button-text); } .second { border: 1px solid var(--button-2-border); }
+.backup { width: 100%; max-width: 820px; margin: 0 auto; padding: var(--space-6) var(--space-6) var(--space-8); display: grid; gap: var(--space-6); }
+.backup h1 { font-size: 56px; line-height: 1; } .backup section { display: grid; gap: var(--space-2); justify-items: start; } .backup section > p { max-width: 62ch; color: var(--text-2); font-size: 18px; }
+.backup .code { color: var(--text); font: 400 20px/1.7 var(--font-mono); padding: var(--space-3) var(--space-4); border-radius: var(--radius-main); background: var(--background-2); user-select: all; }
+form { display: grid; gap: var(--space-1); justify-items: start; width: 100%; font-size: 17px; } textarea { width: 100%; font: 400 18px/1.6 var(--font-mono); color: var(--text); background: var(--background-2); border: 1px solid var(--button-2-border); border-radius: var(--radius-small); padding: var(--space-2) var(--space-3); resize: vertical; text-transform: uppercase; }
 @media (hover: hover) {
   .main:hover, .second:hover { background: var(--button-background-hover); color: var(--button-text-hover); transform: translateY(-2px); box-shadow: var(--glow-sm); }
   .quiet:hover, .switch button:hover { color: var(--text); } .switch [aria-pressed="true"]:hover { color: var(--brand-text); } .turn button:hover:not(:disabled) { background: var(--brand-500); color: var(--brand-text); }
 }
 @media (max-width: 900px) {
-  header, .now, .facts, .notices, .notebook, .welcome { padding-left: var(--space-3); padding-right: var(--space-3); }
+  header, .now, .facts, .notices, .notebook, .welcome, .backup { padding-left: var(--space-3); padding-right: var(--space-3); }
   .notebook { grid-template-columns: 1fr; gap: var(--space-4); } .facts { gap: var(--space-3) 28px; } .facts .switch { margin-left: 0; } .switch button { padding: 0 13px; }
 }
 @media print {

@@ -15,4 +15,4 @@ cd src-tauri && cargo test              # reader and storage, with synthetic dat
 
 To compare with a real meter without showing any reading, save a file with `libretita import -o FILE` and run `LIBRETITA_CSV=FILE cargo test -- --ignored --nocapture`. Delete the file afterwards.
 
-**Losing the keychain entry means losing access to the history.** There is no recovery code yet (#12), so export a copy from time to time. The exported file is not encrypted.
+**If the keychain loses the key, only the recovery code opens the history.** The app shows the code and saves encrypted copies under "Copia de seguridad". Bringing a copy into another computer adds its readings and never removes any. Files saved with "Exportar" are not encrypted.
