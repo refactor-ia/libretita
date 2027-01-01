@@ -27,6 +27,8 @@ pub struct Saved {
     pub fixed: Option<String>,
     /// The meter's clock could not be trusted, and nobody corrected this time.
     pub doubtful: bool,
+    /// Like `doubtful`, even if the time was corrected: it counts again if the correction is removed.
+    marked: bool,
     copy: i64,
 }
 
@@ -137,8 +139,9 @@ impl Store {
                         pulse: row.get(5)?, device: row.get(6)?, serial: row.get(7)?, raw: row.get(8)?,
                     };
                     let fixed: Option<String> = row.get(10)?;
-                    let doubtful = row.get::<_, bool>(11)? && fixed.is_none();
-                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed, doubtful })
+                    let marked = row.get(11)?;
+                    let doubtful = marked && fixed.is_none();
+                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed, doubtful, marked })
                 })?
                 .collect()
         };
@@ -219,7 +222,7 @@ impl Store {
                         params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy, fixed],
                     )?;
                 }
-                if s.doubtful {
+                if s.marked {
                     change.execute(
                         "INSERT OR IGNORE INTO doubtful_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy],
@@ -553,6 +556,9 @@ mod tests {
         let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
         other.merge(&saved).unwrap();
         assert_eq!(marked(&other), ["2026-01-01 08:00"]);
+        let corrected = other.all().unwrap().iter().find(|s| s.time() == "2026-01-02 15:50").unwrap().id;
+        other.fix_time(corrected, None).unwrap();
+        assert_eq!(marked(&other), ["2026-01-02 08:00", "2026-01-01 08:00"]); // the copy kept its mark
 
         assert_eq!(store.doubt_until(None), Ok(0));
         assert!(marked(&store).is_empty());

@@ -59,6 +59,14 @@ async function open(t) {
   return page;
 }
 const button = (page, name) => page.getByRole("button", { name, exact: true });
+/** Pixels of the curve with the color of the marks. */
+const marked = (page) => page.evaluate(() => {
+  const canvas = document.querySelector("canvas");
+  const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i] === 255 && data[i + 1] === 181 && data[i + 2] === 71) count++;
+  return count;
+});
 const saved = (page) => page.evaluate(() => window.readings.length);
 
 test("a new reading from another day says which day", async (t) => {
@@ -94,6 +102,9 @@ test("writing down a reading, and deleting it after confirming", async (t) => {
 
 test("marking doubtful times, on screen and on paper", async (t) => {
   const page = await open(t);
+  await button(page, "Todo").click();
+  await page.waitForTimeout(200); // let it draw
+  assert.equal(await marked(page), 0);
   await button(page, "Cuaderno").click();
   const marks = page.getByRole("button", { name: /dudosa/ });
   const ask = button(page, "¿El reloj del medidor estaba mal?");
@@ -110,6 +121,9 @@ test("marking doubtful times, on screen and on paper", async (t) => {
   await button(page, "Curva").click();
   assert.match(await page.locator(".when").textContent(), /hora dudosa/);
   assert.match(await page.locator(".legend").textContent(), /Hora dudosa/);
+  await button(page, "Todo").click();
+  await page.waitForTimeout(200);
+  assert.ok((await marked(page)) > 0);
   await button(page, "Cuaderno").click();
   await ask.click();
   await button(page, "Quitar las marcas").click();
@@ -131,7 +145,8 @@ test("the curve never covers the time of the reading", async (t) => {
   const page = await open(t);
   for (const [width, height] of [[1180, 820], [1072, 1660], [420, 800]]) {
     await page.setViewportSize({ width, height });
-    const [time, curve] = [await page.locator(".when").boundingBox(), await page.locator("canvas").boundingBox()];
-    assert.ok(time.y + time.height <= curve.y, `${width} px wide`);
+    // Measured at once: the page moves while it appears.
+    const gap = await page.evaluate(() => document.querySelector("canvas").getBoundingClientRect().top - document.querySelector(".when").getBoundingClientRect().bottom);
+    assert.ok(gap >= 0, `${width} px wide: ${gap} px`);
   }
 });
