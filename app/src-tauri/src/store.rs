@@ -178,19 +178,18 @@ impl Store {
 
     /// Marks the meters' times up to `until` as doubtful, or none of them. Returns how many are marked.
     pub fn doubt_until(&mut self, until: Option<&str>) -> Result<usize, String> {
-        let mut save = || -> rusqlite::Result<usize> {
+        let mut save = || -> rusqlite::Result<()> {
             let change = self.0.transaction()?;
             change.execute("DELETE FROM doubtful_times", [])?;
-            let marked = change.execute(
-                "INSERT INTO doubtful_times SELECT * FROM readings r WHERE time <= ?1 AND device <> ?2
-                 AND NOT EXISTS (SELECT 1 FROM fixed_times f WHERE (f.time, f.device, f.serial, f.kind, f.value, f.unit, f.pulse, f.raw, f.copy)
-                                 = (r.time, r.device, r.serial, r.kind, r.value, r.unit, r.pulse, r.raw, r.copy))",
+            change.execute(
+                "INSERT INTO doubtful_times SELECT * FROM readings WHERE time <= ?1 AND device <> ?2",
                 params![until, MANUAL],
             )?;
-            change.commit()?;
-            Ok(marked)
+            change.commit()
         };
-        save().map_err(|_| "No pude marcar las horas. Quedaron como estaban.".into())
+        save().map_err(|_| "No pude marcar las horas. Quedaron como estaban.")?;
+        // A corrected time is not in doubt, but it is again if the person goes back to the meter's.
+        Ok(self.all()?.iter().filter(|s| s.doubtful).count())
     }
 
     /// Deletes a reading written by hand. Readings from a meter are never deleted.
@@ -545,6 +544,9 @@ mod tests {
         assert_eq!(times(&store), before);
         store.fix_time(ids[0], Some("2026-01-01 09:00")).unwrap();
         assert_eq!(marked(&store), ["2026-01-01 08:00"]); // correcting it settles the doubt
+        store.fix_time(ids[2], None).unwrap(); // corrected before marking, and now back to the meter's time
+        assert_eq!(marked(&store), ["2026-01-02 08:00", "2026-01-01 08:00"]);
+        store.fix_time(ids[2], Some("2026-01-02 15:50")).unwrap();
 
         let saved = store.all().unwrap();
         assert_eq!(String::from_utf8(to_csv(&saved).unwrap()).unwrap().matches(",yes\r\n").count(), 1);

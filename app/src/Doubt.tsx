@@ -2,15 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./data";
 import { forField } from "./FixTime";
 
-export function Doubt({ marked, onClose, onSaved }: { marked: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
+export function Doubt({ marked, onClose, onSaved }: { marked: boolean; onClose: () => void; onSaved: (marked: number) => Promise<void> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [until, setUntil] = useState(() => forField(new Date()));
   const [problem, setProblem] = useState("");
   useEffect(() => dialog.current!.showModal(), []);
   async function save(time: string | null) {
     try {
-      await api.doubtUntil(time);
-      await onSaved();
+      await onSaved(await api.doubtUntil(time));
       onClose();
     } catch (error) {
       setProblem(String(error));

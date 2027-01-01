@@ -69,6 +69,18 @@ export function River({ all, light }: { all: Point[]; light: boolean }) {
       pen.stroke();
       pen.shadowBlur = 0;
 
+      // Without selecting anything: a ring for a doubtful time, a dot for a reading written by hand.
+      for (const p of data) {
+        if (!p.doubtful && !p.manual) continue;
+        pen.beginPath();
+        pen.arc(x(p, width), y(p.value), 5, 0, 7);
+        pen.strokeStyle = light ? "#7a4a00" : "#ffb547";
+        pen.fillStyle = p.manual ? pen.strokeStyle : light ? "#f2effa" : "#0b0714";
+        pen.lineWidth = 2;
+        pen.fill();
+        pen.stroke();
+      }
+
       const [px, py] = [x(data[index], width), y(data[index].value)];
       pen.strokeStyle = light ? "rgba(11, 7, 20, .35)" : "rgba(255, 255, 255, .35)";
       pen.lineWidth = 1;
@@ -127,6 +139,12 @@ export function River({ all, light }: { all: Point[]; light: boolean }) {
           event.preventDefault();
           setPicked(Math.max(0, Math.min(data.length - 1, index + move)));
         }} />
+      {data.some((p) => p.doubtful || p.manual) && (
+        <p className="legend">
+          {data.some((p) => p.doubtful) && <span><i className="ring" />Hora dudosa</span>}
+          {data.some((p) => p.manual) && <span><i />Anotada a mano</span>}
+        </p>
+      )}
       <div className="facts">
         <p><strong>{stats.average}</strong>Promedio</p>
         <p><strong>{stats.low}</strong>Más baja</p>

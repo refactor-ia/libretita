@@ -63,6 +63,8 @@ jobs:
       - run: npm install --global pnpm@12.4.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - if: runner.os == 'Linux' # It already has Chrome.
+        run: pnpm test
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: pnpm tauri build --debug --no-bundle # Reuses what the tests compiled.
 
