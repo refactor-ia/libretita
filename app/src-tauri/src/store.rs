@@ -27,6 +27,8 @@ pub struct Saved {
     pub fixed: Option<String>,
     /// The meter's clock could not be trusted, and nobody corrected this time.
     pub doubtful: bool,
+    /// Like `doubtful`, even if the time was corrected: it counts again if the correction is removed.
+    marked: bool,
     copy: i64,
 }
 
@@ -137,8 +139,9 @@ impl Store {
                         pulse: row.get(5)?, device: row.get(6)?, serial: row.get(7)?, raw: row.get(8)?,
                     };
                     let fixed: Option<String> = row.get(10)?;
-                    let doubtful = row.get::<_, bool>(11)? && fixed.is_none();
-                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed, doubtful })
+                    let marked = row.get(11)?;
+                    let doubtful = marked && fixed.is_none();
+                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed, doubtful, marked })
                 })?
                 .collect()
         };
@@ -178,19 +181,18 @@ impl Store {
 
     /// Marks the meters' times up to `until` as doubtful, or none of them. Returns how many are marked.
     pub fn doubt_until(&mut self, until: Option<&str>) -> Result<usize, String> {
-        let mut save = || -> rusqlite::Result<usize> {
+        let mut save = || -> rusqlite::Result<()> {
             let change = self.0.transaction()?;
             change.execute("DELETE FROM doubtful_times", [])?;
-            let marked = change.execute(
-                "INSERT INTO doubtful_times SELECT * FROM readings r WHERE time <= ?1 AND device <> ?2
-                 AND NOT EXISTS (SELECT 1 FROM fixed_times f WHERE (f.time, f.device, f.serial, f.kind, f.value, f.unit, f.pulse, f.raw, f.copy)
-                                 = (r.time, r.device, r.serial, r.kind, r.value, r.unit, r.pulse, r.raw, r.copy))",
+            change.execute(
+                "INSERT INTO doubtful_times SELECT * FROM readings WHERE time <= ?1 AND device <> ?2",
                 params![until, MANUAL],
             )?;
-            change.commit()?;
-            Ok(marked)
+            change.commit()
         };
-        save().map_err(|_| "No pude marcar las horas. Quedaron como estaban.".into())
+        save().map_err(|_| "No pude marcar las horas. Quedaron como estaban.")?;
+        // A corrected time is not in doubt, but it is again if the person goes back to the meter's.
+        Ok(self.all()?.iter().filter(|s| s.doubtful).count())
     }
 
     /// Deletes a reading written by hand. Readings from a meter are never deleted.
@@ -220,7 +222,7 @@ impl Store {
                         params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy, fixed],
                     )?;
                 }
-                if s.doubtful {
+                if s.marked {
                     change.execute(
                         "INSERT OR IGNORE INTO doubtful_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy],
@@ -545,12 +547,18 @@ mod tests {
         assert_eq!(times(&store), before);
         store.fix_time(ids[0], Some("2026-01-01 09:00")).unwrap();
         assert_eq!(marked(&store), ["2026-01-01 08:00"]); // correcting it settles the doubt
+        store.fix_time(ids[2], None).unwrap(); // corrected before marking, and now back to the meter's time
+        assert_eq!(marked(&store), ["2026-01-02 08:00", "2026-01-01 08:00"]);
+        store.fix_time(ids[2], Some("2026-01-02 15:50")).unwrap();
 
         let saved = store.all().unwrap();
         assert_eq!(String::from_utf8(to_csv(&saved).unwrap()).unwrap().matches(",yes\r\n").count(), 1);
         let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
         other.merge(&saved).unwrap();
         assert_eq!(marked(&other), ["2026-01-01 08:00"]);
+        let corrected = other.all().unwrap().iter().find(|s| s.time() == "2026-01-02 15:50").unwrap().id;
+        other.fix_time(corrected, None).unwrap();
+        assert_eq!(marked(&other), ["2026-01-02 08:00", "2026-01-01 08:00"]); // the copy kept its mark
 
         assert_eq!(store.doubt_until(None), Ok(0));
         assert!(marked(&store).is_empty());

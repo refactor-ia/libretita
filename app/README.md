@@ -10,6 +10,7 @@ pnpm install
 pnpm app                                # the app, with live reload
 pnpm dev                                # only the screens, in a browser, with invented data
 pnpm tauri build --bundles app          # Libretita.app, on a Mac
+pnpm build && pnpm test                 # the screens, in Chrome, with invented data
 cd src-tauri && cargo test              # reader and storage, with synthetic data
 ```
 

@@ -46,7 +46,7 @@ export function App() {
       const last = saved.find((r) => r.id === newest);
       setReadings(saved);
       setDemo(false);
-      setMeter({ state: "done", text: added === 0 ? "Todo al día" : (added === 1 ? "1 medición nueva" : `${added} mediciones nuevas`) + (last ? `, ${added === 1 ? "de" : "la última de"} las ${last.time.slice(11)}` : "") });
+      setMeter({ state: "done", text: added === 0 ? "Todo al día" : (added === 1 ? "1 medición nueva" : `${added} mediciones nuevas`) + (last ? `, ${added === 1 ? "de" : "la última de"} las ${last.time.slice(11)}${forField(new Date()).startsWith(last.time.slice(0, 10)) ? "" : ` del ${Number(last.time.slice(8, 10))}/${Number(last.time.slice(5, 7))}`}` : "") });
     } catch (error) {
       setMeter({ state: "error", text: String(error) });
     }
@@ -172,7 +172,10 @@ export function App() {
         : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} bringOld={oldHistory ? bringOld : undefined} />
         : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
         : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} onDoubt={inApp && !demo ? () => setDoubting(true) : undefined} /> : <River all={all} light={light} />}
-      {doubting && <Doubt marked={all.some((p) => p.doubtful)} onClose={() => setDoubting(false)} onSaved={reload} />}
+      {doubting && <Doubt marked={all.some((p) => p.doubtful)} onClose={() => setDoubting(false)} onSaved={async (marked) => {
+        await reload();
+        setNotice({ text: marked ? `Horas dudosas: ${marked}.` : "No quedó ninguna hora marcada como dudosa." });
+      }} />}
       {writing && <WriteDown onClose={() => setWriting(false)} onSaved={reload} />}
       {editing && <FixTime key={editing.id} point={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </>

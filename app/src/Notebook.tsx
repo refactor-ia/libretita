@@ -54,7 +54,7 @@ export function Notebook({ all, onEdit, onDoubt }: { all: Point[]; onEdit?: (poi
             ))}
           </tbody>
         </table>
-        {page.some((p) => p.doubtful) && <p className="footnote">? Hora dudosa: el reloj del medidor pudo estar mal. El valor es correcto.</p>}
+        {page.some((p) => p.doubtful) && <p className="footnote">? Hora dudosa: el reloj del medidor pudo estar mal. El valor es el que dio el medidor.</p>}
         {page.some((p) => p.manual) && <p className="footnote">✎ Anotada a mano.</p>}
         {onDoubt && <p className="footnote no-print"><button className="link" onClick={onDoubt}>¿El reloj del medidor estaba mal?</button></p>}
         {page.some((p) => p.meterTime) && <p className="footnote">* Hora corregida por vos.</p>}

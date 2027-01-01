@@ -38,7 +38,9 @@ nav { margin-left: auto; display: flex; gap: var(--space-1); }
 .huge { font-size: clamp(120px, min(23vw, 38vh), 330px); line-height: .88; font-weight: 500; letter-spacing: -.065em; font-variant-numeric: tabular-nums; margin: 14px 0 12px -.04em; text-shadow: 0 0 90px rgba(113, 39, 255, .75); }
 html[data-theme="light"] .huge { text-shadow: none; }
 .when { font-size: 22px; font-weight: 500; } .when span { font-weight: 400; color: var(--text-2); }
-.river canvas { flex: 1 1 240px; display: block; width: 100%; height: 240px; min-height: 0; margin-top: -6vh; cursor: crosshair; touch-action: pan-y; }
+.river canvas { flex: 1 1 240px; display: block; width: 100%; height: 240px; min-height: 0; cursor: crosshair; touch-action: pan-y; }
+.legend { display: flex; gap: var(--space-4); padding: 12px var(--space-6) 0; font-size: 14px; color: var(--text-2); } .legend span { display: flex; align-items: center; gap: 8px; }
+.legend i { width: 11px; height: 11px; border: 2px solid var(--accent-spark); border-radius: 50%; background: var(--accent-spark); } .legend .ring { background: none; }
 .facts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) 44px; padding: 20px var(--space-6) 28px; }
 .facts p { display: grid; font-size: 15px; color: var(--text-2); } .facts strong { font-size: 32px; line-height: 1.1; font-weight: 500; letter-spacing: -.03em; color: var(--text); font-variant-numeric: tabular-nums; }
 .facts .switch { margin-left: auto; }
