@@ -34,7 +34,7 @@ pub fn read_meter() -> Result<Vec<Reading>, String> {
     })?;
     std::thread::sleep(Duration::from_millis(500));
     let _ = port.clear(serialport::ClearBuffer::Input);
-    ino::read(&mut port).map_err(|e| format!("{e} Fijate que la pantalla diga PC."))
+    ino::read(&mut port)
 }
 
 #[cfg(test)]

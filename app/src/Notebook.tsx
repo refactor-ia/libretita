@@ -8,7 +8,7 @@ const dayOf = (p: Point) => Math.max(0, daysAgo(p.at));
 const momentOf = (p: Point) => MOMENTS.findIndex((m) => p.at.getHours() < m.until);
 
 /** One page per week, like the paper notebook a doctor asks for. */
-export function Notebook({ all, onEdit }: { all: Point[]; onEdit?: (point: Point) => void }) {
+export function Notebook({ all, onEdit, onDoubt }: { all: Point[]; onEdit?: (point: Point) => void; onDoubt?: () => void }) {
   const weekOf = (p: Point) => Math.floor(dayOf(p) / 7);
   const [week, setWeek] = useState(() => weekOf(all[all.length - 1]));
   const oldest = weekOf(all[0]);
@@ -48,12 +48,15 @@ export function Notebook({ all, onEdit }: { all: Point[]; onEdit?: (point: Point
                 {columns.map((c) => {
                   const cell = page.filter((p) => dayOf(p) === daysAgo(day) && momentOf(p) === c.i);
                   return <td key={c.i} data-moment={c.label} className={cell.length ? "" : "nothing"}>{cell.length ? cell.map((p, k) => <span key={k}><strong>{p.value}</strong>
-                    {onEdit ? <button className="time" aria-label={`Corregir la hora: ${clock(p.at)}`} onClick={() => onEdit(p)}><time>{clock(p.at)}{p.meterTime && "*"}</time></button> : <time>{clock(p.at)}</time>}</span>) : <i>sin medir</i>}</td>;
+                    {onEdit ? <button className="time" aria-label={`Corregir la hora: ${clock(p.at)}${p.manual ? ", anotada a mano" : ""}${p.doubtful ? ", dudosa" : ""}${p.meterTime ? ", corregida" : ""}`} onClick={() => onEdit(p)}><time>{clock(p.at)}{p.meterTime && "*"}{p.doubtful && " ?"}{p.manual && " ✎"}</time></button> : <time>{clock(p.at)}{p.doubtful && " ?"}{p.manual && " ✎"}</time>}</span>) : <i>sin medir</i>}</td>;
                 })}
               </tr>
             ))}
           </tbody>
         </table>
+        {page.some((p) => p.doubtful) && <p className="footnote">? Hora dudosa: el reloj del medidor pudo estar mal. El valor es correcto.</p>}
+        {page.some((p) => p.manual) && <p className="footnote">✎ Anotada a mano.</p>}
+        {onDoubt && <p className="footnote no-print"><button className="link" onClick={onDoubt}>¿El reloj del medidor estaba mal?</button></p>}
         {page.some((p) => p.meterTime) && <p className="footnote">* Hora corregida por vos.</p>}
       </div>
     </main>

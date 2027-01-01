@@ -67,6 +67,7 @@ html[data-theme="light"] .page { --paper: var(--light-100); }
 form { display: grid; gap: var(--space-1); justify-items: start; width: 100%; font-size: 17px; } textarea { width: 100%; font: 400 18px/1.6 var(--font-mono); color: var(--text); background: var(--background-2); border: 1px solid var(--button-2-border); border-radius: var(--radius-small); padding: var(--space-2) var(--space-3); resize: vertical; text-transform: uppercase; }
 .time { padding: 6px 4px; margin: -6px -4px; } .time time { border-bottom: 1px dotted var(--text-2); }
 .footnote { margin: 14px 8px 0; font-size: 14px; color: var(--text-2); }
+.write { padding: 9px 18px; font-size: 15px; } input.value { font-size: 44px; font-weight: 500; letter-spacing: -.04em; }
 dialog { margin: auto; width: min(460px, calc(100vw - 32px)); padding: var(--space-5); color: var(--text); background: var(--background-2); border: 1px solid var(--border); border-radius: var(--radius-main); } dialog::backdrop { background: rgba(11, 7, 20, .72); }
 input { width: 100%; font: 400 20px var(--font-primary); color: var(--text); background: var(--background); border: 1px solid var(--button-2-border); border-radius: var(--radius-small); padding: 12px var(--space-3); }
 @media (hover: hover) {
@@ -92,7 +93,7 @@ input { width: 100%; font: 400 20px var(--font-primary); color: var(--text); bac
   .facts { gap: var(--space-3) 28px; } .facts .switch { margin-left: 0; } .switch button { padding: 0 13px; }
 }
 @media print {
-  :root, html[data-theme] { --text: #0b0714; --text-2: #444; --background: #fff; --background-2: #fff; } body::before, header, .notices, .turn { display: none; }
+  :root, html[data-theme] { --text: #0b0714; --text-2: #444; --background: #fff; --background-2: #fff; } body::before, header, .notices, .turn, .no-print { display: none; }
   .notebook { padding: 0; grid-template-columns: 1fr; gap: 16px; } .notebook dl { display: flex; gap: 40px; } .page { padding-left: 0; background: none; } * { animation: none !important; }
 }
 @keyframes blink { 50% { opacity: 0; } }

@@ -9,10 +9,12 @@ export function FixTime({ point, onClose, onSaved }: { point: Point; onClose: ()
   const dialog = useRef<HTMLDialogElement>(null);
   const [time, setTime] = useState(forField(point.at));
   const [problem, setProblem] = useState("");
+  const [deleting, setDeleting] = useState(false);
   useEffect(() => dialog.current!.showModal(), []);
-  async function save(value: string | null) {
+  const save = (value: string | null) => run(() => api.fixTime(point.id, value));
+  async function run(work: () => Promise<void>) {
     try {
-      await api.fixTime(point.id, value);
+      await work();
       await onSaved();
       onClose();
     } catch (error) {
@@ -25,12 +27,13 @@ export function FixTime({ point, onClose, onSaved }: { point: Point; onClose: ()
         <h2 id="fix-title">¿Cuándo fue la de {point.value}?</h2>
         <label htmlFor="fix">Día y hora</label>
         <input id="fix" type="datetime-local" value={time} max={forField(new Date())} onChange={(e) => setTime(e.target.value)} required />
-        <p className="muted">{point.meterTime ? `El medidor dijo ${point.meterTime.slice(11)} del ${point.meterTime.slice(8, 10)}/${point.meterTime.slice(5, 7)}.` : "Lo que dijo el medidor también queda guardado."}</p>
+        <p className="muted">{point.meterTime ? `El medidor dijo ${point.meterTime.slice(11)} del ${point.meterTime.slice(8, 10)}/${point.meterTime.slice(5, 7)}.` : point.manual ? "La anotaste a mano." : "Lo que dijo el medidor también queda guardado."}</p>
         <p role="alert">{problem}</p>
         <div className="actions">
           <button className="main">Guardar</button>
           <button type="button" className="second" onClick={onClose}>Cancelar</button>
           {point.meterTime && <button type="button" className="link" onClick={() => save(null)}>Volver a la del medidor</button>}
+          {point.manual && <button type="button" className="link" onClick={() => (deleting ? run(() => api.deleteManual(point.id)) : setDeleting(true))}>{deleting ? "Sí, borrarla" : "Borrar esta medición"}</button>}
         </div>
       </form>
     </dialog>

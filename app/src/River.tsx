@@ -106,7 +106,7 @@ export function River({ all, light }: { all: Point[]; light: boolean }) {
   const point = data[index];
   const stats = summary(data.map((p) => p.value));
   const day = daysAgo(point.at);
-  const spoken = `${longDay(point.at)} a las ${clock(point.at)}`;
+  const spoken = `${longDay(point.at)} a las ${clock(point.at)}${point.manual ? ", anotada a mano" : ""}${point.doubtful ? ", hora dudosa" : ""}`;
   function follow(event: React.PointerEvent<HTMLCanvasElement>) {
     const [at, width] = [event.nativeEvent.offsetX, event.currentTarget.clientWidth];
     const far = (p: Point) => Math.abs(x(p, width) - at);
@@ -117,7 +117,7 @@ export function River({ all, light }: { all: Point[]; light: boolean }) {
       <div className="now">
         <h1>{point === all[all.length - 1] ? "Última medición" : "Medición anterior"}</h1>
         <p className="huge">{point.value}</p>
-        <p className="when">{day === 0 ? "Hoy" : day === 1 ? "Ayer" : longDay(point.at)} <span>a las {clock(point.at)} · {point.unit}</span></p>
+        <p className="when">{day === 0 ? "Hoy" : day === 1 ? "Ayer" : longDay(point.at)} <span>a las {clock(point.at)} · {point.unit}{point.manual && " · anotada a mano ✎"}{point.doubtful && " · hora dudosa"}</span></p>
       </div>
       <canvas ref={canvas} tabIndex={0} role="slider" aria-label="Recorré tus mediciones con las flechas" aria-valuemin={1} aria-valuemax={data.length}
         aria-valuenow={index + 1} aria-valuetext={`${point.value} ${point.unit}, ${spoken}`} onPointerMove={follow} onPointerLeave={() => setPicked(null)}

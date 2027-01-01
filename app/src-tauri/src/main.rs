@@ -15,6 +15,8 @@ struct Shown {
     kind: String,
     value: String,
     unit: String,
+    manual: bool,
+    doubtful: bool,
 }
 
 /// Opened on first use, so a keychain problem is shown on screen.
@@ -78,6 +80,8 @@ fn load(app: AppHandle, history: State<History>) -> Result<Vec<Shown>, String> {
             id: s.id,
             time: s.time().to_string(),
             meter_time: s.fixed.is_some().then(|| s.reading.time.clone()),
+            doubtful: s.doubtful,
+            manual: s.reading.device == store::MANUAL,
             kind: s.reading.kind,
             value: s.reading.value,
             unit: s.reading.unit,
@@ -125,16 +129,32 @@ fn sync(app: AppHandle, history: State<History>) -> Result<Synced, String> {
     })
 }
 
+/// Returns false when that same reading was already written down.
+#[tauri::command(async)]
+fn write_down(app: AppHandle, history: State<History>, value: String, time: String) -> Result<bool, String> {
+    let reading = store::manual_glucose(&value, &time, &now())?;
+    history.with(&app, |store| Ok(store.add(&[reading])? == 1))
+}
+
+/// Marks the meters' times up to that moment as doubtful, or removes every mark.
+#[tauri::command(async)]
+fn doubt_until(app: AppHandle, history: State<History>, time: Option<String>) -> Result<usize, String> {
+    if let Some(time) = &time {
+        store::check_time(time, &now())?;
+    }
+    history.with(&app, |store| store.doubt_until(time.as_deref()))
+}
+
+#[tauri::command(async)]
+fn delete_manual(app: AppHandle, history: State<History>, id: i64) -> Result<(), String> {
+    history.with(&app, |store| store.delete_manual(id))
+}
+
 /// `time` is "YYYY-MM-DD HH:MM", or nothing to go back to what the meter said.
 #[tauri::command(async)]
 fn fix_time(app: AppHandle, history: State<History>, id: i64, time: Option<String>) -> Result<(), String> {
     if let Some(time) = &time {
-        if store::parse_time(time).is_none() {
-            return Err("Esa fecha no es válida.".into());
-        }
-        if *time > now() {
-            return Err("Esa hora todavía no llegó.".into());
-        }
+        store::check_time(time, &now())?;
     }
     history.with(&app, |store| store.fix_time(id, time.as_deref()))
 }
@@ -152,14 +172,23 @@ fn import_old_history(app: AppHandle, history: State<History>) -> Result<usize, 
     history.with(&app, |store| store.add(&store::from_csv(&data)?))
 }
 
+/// Never write over the history, or over the one of the Python command.
+fn safe_target(app: &AppHandle, file: tauri_plugin_dialog::FilePath) -> Result<PathBuf, String> {
+    let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
+    if store::same_file(&path, &history_file(app)?) || old_history(app).is_some_and(|old| store::same_file(&path, &old)) {
+        return Err("Ahí está guardado tu historial. Elegí otro nombre.".into());
+    }
+    Ok(path)
+}
+
 /// The person picks the file, so nothing leaves the encrypted history without them.
 #[tauri::command(async)]
 fn export(app: AppHandle, history: State<History>) -> Result<bool, String> {
-    let Some(file) = app.dialog().file().set_file_name("mediciones.csv").add_filter("CSV", &["csv"]).blocking_save_file()
+    let Some(file) = app.dialog().file().set_file_name("libretita-exportado.csv").add_filter("CSV", &["csv"]).blocking_save_file()
     else {
         return Ok(false);
     };
-    let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
+    let path = safe_target(&app, file)?;
     let data = store::to_csv(&history.with(&app, |store| store.all())?)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -205,7 +234,7 @@ fn save_backup(app: AppHandle, history: State<History>) -> Result<bool, String> 
     else {
         return Ok(false);
     };
-    let path = file.into_path().map_err(|_| "No pude guardar en ese lugar.")?;
+    let path = safe_target(&app, file)?;
     let source = history_file(&app)?;
     history.with(&app, |_| fs::copy(&source, path).map_err(|_| "No pude guardar la copia.".into()))?;
     Ok(true)
@@ -229,7 +258,7 @@ fn main() {
         .manage(History::default())
         .invoke_handler(tauri::generate_handler![
             load, meter_connected, sync, has_old_history, import_old_history, export,
-            fix_time, needs_code, recovery_code, recover, save_backup, restore_backup
+            write_down, delete_manual, doubt_until, fix_time, needs_code, recovery_code, recover, save_backup, restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("could not start Libretita");

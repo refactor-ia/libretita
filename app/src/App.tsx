@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Backup, Recover } from "./Backup";
 import { api, example, inApp, points, type Point, type Reading } from "./data";
+import { Doubt } from "./Doubt";
 import { FixTime, forField } from "./FixTime";
 import { Notebook } from "./Notebook";
 import { River } from "./River";
+import { WriteDown } from "./WriteDown";
 
 type Meter = { state: "waiting" | "reading" | "done" | "error"; text: string };
 const howLong = (minutes: number) => (minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`);
@@ -20,6 +22,8 @@ export function App() {
   const [locked, setLocked] = useState(false);
   const [failed, setFailed] = useState("");
   const [codeKept, setCodeKept] = useState(() => localStorage.getItem("code-kept") === "yes");
+  const [doubting, setDoubting] = useState(false);
+  const [writing, setWriting] = useState(false);
   const [editing, setEditing] = useState<Point | null>(null);
   const [clockError, setClockError] = useState<{ minutes: number; newest: number } | null>(null);
   const connected = useRef(false);
@@ -38,9 +42,11 @@ export function App() {
     try {
       const { added, clock_error, newest } = await api.sync();
       setClockError(added && clock_error !== null && newest !== null ? { minutes: clock_error, newest } : null);
-      setReadings(await api.load());
+      const saved = await api.load();
+      const last = saved.find((r) => r.id === newest);
+      setReadings(saved);
       setDemo(false);
-      setMeter({ state: "done", text: added === 0 ? "Todo al día" : added === 1 ? "1 medición nueva" : `${added} mediciones nuevas` });
+      setMeter({ state: "done", text: added === 0 ? "Todo al día" : (added === 1 ? "1 medición nueva" : `${added} mediciones nuevas`) + (last ? `, ${added === 1 ? "de" : "la última de"} las ${last.time.slice(11)}` : "") });
     } catch (error) {
       setMeter({ state: "error", text: String(error) });
     }
@@ -75,7 +81,7 @@ export function App() {
         await sync();
       } else if (!now && connected.current) {
         connected.current = false;
-        setMeter(WAITING);
+        setMeter((meter) => (meter.state === "error" ? meter : WAITING)); // keep what went wrong in sight
       }
       if (!stopped) setTimeout(watch, 1500);
     };
@@ -116,6 +122,7 @@ export function App() {
             <button aria-pressed={view === "notebook"} onClick={() => setView("notebook")}>Cuaderno</button>
           </div>
         )}
+        {inApp && !demo && !locked && readings && <button className="main write" onClick={() => setWriting(true)}>Anotar</button>}
         <nav>
           {inApp && !demo && !locked && <button className="quiet" onClick={() => setView("backup")}>Copia de seguridad</button>}
           {all.length > 0 && !demo && <button className="quiet" onClick={save}>Exportar</button>}
@@ -162,9 +169,11 @@ export function App() {
           <div className="actions"><button className="main" onClick={start}>Probar de nuevo</button></div>
         </main>
       ) : locked ? <Recover onRestored={reload} />
-        : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} />
+        : view === "backup" && !demo ? <Backup onRestored={reload} onKept={keepCode} bringOld={oldHistory ? bringOld : undefined} />
         : all.length === 0 ? readings && <Welcome oldHistory={oldHistory} bringOld={bringOld} demo={() => setDemo(true)} />
-        : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} /> : <River all={all} light={light} />}
+        : view === "notebook" ? <Notebook all={all} onEdit={inApp && !demo ? setEditing : undefined} onDoubt={inApp && !demo ? () => setDoubting(true) : undefined} /> : <River all={all} light={light} />}
+      {doubting && <Doubt marked={all.some((p) => p.doubtful)} onClose={() => setDoubting(false)} onSaved={reload} />}
+      {writing && <WriteDown onClose={() => setWriting(false)} onSaved={reload} />}
       {editing && <FixTime key={editing.id} point={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </>
   );

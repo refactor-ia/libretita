@@ -32,9 +32,11 @@ fn frame(header: [u8; 4], command: u8, kind: u8, data: &[u8]) -> Vec<u8> {
     [&[0x7b], &body[..], &check, &[0x7d]].concat()
 }
 
+const SILENT: &str = "El medidor no responde.";
+
 fn exact(port: &mut impl Read, size: usize) -> Result<Vec<u8>, String> {
     let mut data = vec![0; size];
-    port.read_exact(&mut data).map_err(|_| "El medidor no responde.")?;
+    port.read_exact(&mut data).map_err(|_| SILENT)?;
     Ok(data)
 }
 
@@ -90,7 +92,7 @@ pub fn read(port: &mut (impl Read + Write)) -> Result<Vec<Reading>, String> {
         port.write_all(&frame(HOST, command, 0x55, &[])).map_err(|_| "Se cortó la conexión con el medidor.")
     };
     ask(port, 0x77)?;
-    let ([0x77, 0xaa], serial) = read_frame(port)? else {
+    let ([0x77, 0xaa], serial) = read_frame(port).map_err(|e| format!("{e} Fijate que la pantalla diga PC."))? else {
         return Err("El medidor envió algo inesperado.".into());
     };
     let serial = String::from_utf8_lossy(&serial).trim().to_string();
@@ -98,7 +100,10 @@ pub fn read(port: &mut (impl Read + Write)) -> Result<Vec<Reading>, String> {
     ask(port, 0xdd)?;
     let mut readings = vec![];
     loop {
-        match read_frame(port)? {
+        match read_frame(port).map_err(|e| match e.as_str() {
+            SILENT => "Se cortó la lectura. No guardé nada de este intento.".to_string(),
+            _ => format!("{e} No guardé nada de este intento."),
+        })? {
             ([0xd1, 0x66], _) => return Ok(readings),
             ([0xdd, 0xaa], data) => readings.push(parse(&data, &serial)?),
             _ => return Err("El medidor envió algo inesperado.".into()),
@@ -137,6 +142,19 @@ mod tests {
         assert_eq!((readings[0].raw.as_str(), readings[0].serial.as_str()), ("0011", "TEST0001"));
         let sent: String = meter.1.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(sent, "7b0110012077550000010b0b047d7b01100120dd550000030a060c7d");
+    }
+
+    #[test]
+    fn explains_a_silent_meter_and_a_pulled_cable() {
+        let mut silent = Fake(Cursor::new(vec![]), vec![]);
+        assert!(read(&mut silent).unwrap_err().contains("diga PC"));
+        let half = [frame(METER, 0x77, 0xaa, b"TEST0001"), frame(METER, 0xdd, 0xaa, &RECORD)].concat();
+        let error = read(&mut Fake(Cursor::new(half), vec![])).unwrap_err();
+        assert!(error.contains("Se cortó") && !error.contains("PC"));
+        let mut damaged = [frame(METER, 0x77, 0xaa, b"TEST0001"), frame(METER, 0xdd, 0xaa, &RECORD)].concat();
+        let last = damaged.len() - 8;
+        damaged[last] ^= 1;
+        assert!(read(&mut Fake(Cursor::new(damaged), vec![])).unwrap_err().contains("dañados"));
     }
 
     #[test]

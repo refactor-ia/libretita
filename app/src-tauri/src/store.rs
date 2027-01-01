@@ -1,4 +1,4 @@
-//! Encrypted history. Saved readings are never changed or removed.
+//! Encrypted history. What a meter said is never changed or removed; only handwritten readings can be.
 use crate::Reading;
 use chrono::NaiveDateTime;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -25,6 +25,8 @@ pub struct Saved {
     pub id: i64,
     pub reading: Reading,
     pub fixed: Option<String>,
+    /// The meter's clock could not be trusted, and nobody corrected this time.
+    pub doubtful: bool,
     copy: i64,
 }
 
@@ -55,6 +57,11 @@ impl Store {
                     pulse TEXT NOT NULL, device TEXT NOT NULL, serial TEXT NOT NULL, raw TEXT NOT NULL,
                     copy INTEGER NOT NULL, fixed TEXT NOT NULL,
                     PRIMARY KEY (time, device, serial, kind, value, unit, pulse, raw, copy)) STRICT;
+                CREATE TABLE IF NOT EXISTS doubtful_times (
+                    time TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, unit TEXT NOT NULL,
+                    pulse TEXT NOT NULL, device TEXT NOT NULL, serial TEXT NOT NULL, raw TEXT NOT NULL,
+                    copy INTEGER NOT NULL,
+                    PRIMARY KEY (time, device, serial, kind, value, unit, pulse, raw, copy)) STRICT;
                 CREATE TABLE IF NOT EXISTS last_reads (
                     device TEXT NOT NULL, serial TEXT NOT NULL, at TEXT NOT NULL,
                     PRIMARY KEY (device, serial)) STRICT",
@@ -72,7 +79,7 @@ impl Store {
             db.query_row("SELECT count(*) FROM readings", [], |_| Ok(()))?;
             Ok(db)
         };
-        open().map(Self).map_err(|_| "Ese código no abre este historial. Revisalo y probá de nuevo.".into())
+        open().map(Self).map_err(|_| "Ese código no abre este historial. Revisalo; si está bien, el archivo puede estar dañado.".into())
     }
 
     /// Adds only what is missing, all or nothing, and returns how many were new.
@@ -104,33 +111,58 @@ impl Store {
     /// Newest first, by corrected time.
     pub fn all(&self) -> Result<Vec<Saved>, String> {
         let load = || -> rusqlite::Result<Vec<Saved>> {
-            // Copies made by the first version do not have corrections.
-            let has_fixes = self.0.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name = 'fixed_times'", [], |row| row.get::<_, i64>(0),
-            )? == 1;
-            let sql = if has_fixes {
-                "SELECT r.rowid, r.*, f.fixed FROM readings r
-                 LEFT JOIN fixed_times f USING (time, device, serial, kind, value, unit, pulse, raw, copy)
-                 ORDER BY coalesce(f.fixed, r.time) DESC, r.copy DESC"
-            } else {
-                "SELECT rowid, *, NULL FROM readings ORDER BY time DESC, copy DESC"
+            // Copies made by older versions may lack these tables.
+            let has = |table: &str| -> rusqlite::Result<bool> {
+                self.0.query_row("SELECT count(*) = 1 FROM sqlite_master WHERE name = ?", [table], |row| row.get(0))
             };
+            let columns = "time, device, serial, kind, value, unit, pulse, raw, copy";
+            let (mut extra, mut joins) = (["NULL", "0"], String::new());
+            if has("fixed_times")? {
+                extra[0] = "f.fixed";
+                joins += &format!(" LEFT JOIN fixed_times f USING ({columns})");
+            }
+            if has("doubtful_times")? {
+                extra[1] = "d.rowid IS NOT NULL";
+                joins += &format!(" LEFT JOIN doubtful_times d USING ({columns})");
+            }
+            let sql = format!(
+                "SELECT r.rowid, r.*, {}, {} FROM readings r{joins} ORDER BY coalesce({}, r.time) DESC, r.copy DESC",
+                extra[0], extra[1], extra[0]
+            );
             self.0
-                .prepare(sql)?
+                .prepare(&sql)?
                 .query_map([], |row| {
                     let reading = Reading {
                         time: row.get(1)?, kind: row.get(2)?, value: row.get(3)?, unit: row.get(4)?,
                         pulse: row.get(5)?, device: row.get(6)?, serial: row.get(7)?, raw: row.get(8)?,
                     };
-                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed: row.get(10)? })
+                    let fixed: Option<String> = row.get(10)?;
+                    let doubtful = row.get::<_, bool>(11)? && fixed.is_none();
+                    Ok(Saved { id: row.get(0)?, reading, copy: row.get(9)?, fixed, doubtful })
                 })?
                 .collect()
         };
         load().map_err(|_| "No pude leer tu historial.".into())
     }
 
+    /// Moves a reading written by hand. There is no meter's time to keep.
+    fn move_manual(&mut self, id: i64, time: &str) -> Result<bool, String> {
+        self.0
+            .execute("UPDATE readings SET time = ?2 WHERE rowid = ?1 AND device = ?3", params![id, time, MANUAL])
+            .map(|changed| changed == 1)
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => "Ya tenés otra igual anotada a esa hora.".into(),
+                _ => "No pude corregir la hora. Quedó como estaba.".into(),
+            })
+    }
+
     /// Corrects the time of one reading, or goes back to the meter's time with `None`.
     pub fn fix_time(&mut self, id: i64, fixed: Option<&str>) -> Result<(), String> {
+        if let Some(time) = fixed {
+            if self.move_manual(id, time)? {
+                return Ok(());
+            }
+        }
         let columns = "time, device, serial, kind, value, unit, pulse, raw, copy";
         let sql = match fixed {
             Some(_) => format!("INSERT OR REPLACE INTO fixed_times ({columns}, fixed) SELECT {columns}, ?2 FROM readings WHERE rowid = ?1"),
@@ -141,6 +173,32 @@ impl Store {
         match self.0.execute(&sql, params![id, fixed]) {
             Ok(1) => Ok(()),
             _ => Err("No pude corregir la hora. Quedó como estaba.".into()),
+        }
+    }
+
+    /// Marks the meters' times up to `until` as doubtful, or none of them. Returns how many are marked.
+    pub fn doubt_until(&mut self, until: Option<&str>) -> Result<usize, String> {
+        let mut save = || -> rusqlite::Result<usize> {
+            let change = self.0.transaction()?;
+            change.execute("DELETE FROM doubtful_times", [])?;
+            let marked = change.execute(
+                "INSERT INTO doubtful_times SELECT * FROM readings r WHERE time <= ?1 AND device <> ?2
+                 AND NOT EXISTS (SELECT 1 FROM fixed_times f WHERE (f.time, f.device, f.serial, f.kind, f.value, f.unit, f.pulse, f.raw, f.copy)
+                                 = (r.time, r.device, r.serial, r.kind, r.value, r.unit, r.pulse, r.raw, r.copy))",
+                params![until, MANUAL],
+            )?;
+            change.commit()?;
+            Ok(marked)
+        };
+        save().map_err(|_| "No pude marcar las horas. Quedaron como estaban.".into())
+    }
+
+    /// Deletes a reading written by hand. Readings from a meter are never deleted.
+    pub fn delete_manual(&mut self, id: i64) -> Result<(), String> {
+        match self.0.execute("DELETE FROM readings WHERE rowid = ?1 AND device = ?2", params![id, MANUAL]) {
+            Ok(1) => Ok(()),
+            Ok(_) => Err("Solo se pueden borrar las mediciones anotadas a mano.".into()),
+            Err(_) => Err("No pude borrarla. Quedó como estaba.".into()),
         }
     }
 
@@ -162,6 +220,12 @@ impl Store {
                         params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy, fixed],
                     )?;
                 }
+                if s.doubtful {
+                    change.execute(
+                        "INSERT OR IGNORE INTO doubtful_times VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        params![r.time, r.kind, r.value, r.unit, r.pulse, r.device, r.serial, r.raw, s.copy],
+                    )?;
+                }
             }
             change.commit()?;
             Ok(added)
@@ -181,6 +245,36 @@ impl Store {
     }
 }
 
+/// The device of a reading written by hand.
+pub const MANUAL: &str = "manual";
+
+/// The range most meters can show. Anything else is a typing mistake.
+pub fn manual_glucose(value: &str, time: &str, now: &str) -> Result<Reading, String> {
+    if value.contains([',', '.']) {
+        // "5,6" is mmol/L. Asking for "no comma" would turn it into 56 mg/dL.
+        return Err("Libretita anota en mg/dL, sin decimales. Si tu medidor muestra mmol/L, no lo anotes acá: todavía no lo convierte.".into());
+    }
+    let number: u32 = value.trim().parse().map_err(|_| "Escribí el valor solo con números.")?;
+    if !(10..=600).contains(&number) {
+        return Err("Ese valor no parece posible. Tiene que estar entre 10 y 600 mg/dL.".into());
+    }
+    check_time(time, now)?;
+    Ok(Reading {
+        time: time.into(), kind: "glucose".into(), value: number.to_string(), unit: "mg/dL".into(),
+        pulse: String::new(), device: MANUAL.into(), serial: String::new(), raw: String::new(),
+    })
+}
+
+pub fn check_time(time: &str, now: &str) -> Result<(), String> {
+    if parse_time(time).is_none() {
+        return Err("Esa fecha no es válida.".into());
+    }
+    if time > now {
+        return Err("Esa hora todavía no llegó.".into());
+    }
+    Ok(())
+}
+
 const TIME: &str = "%Y-%m-%d %H:%M";
 
 pub fn parse_time(text: &str) -> Option<NaiveDateTime> {
@@ -198,6 +292,11 @@ pub fn clock_error(new: &[&str], before: Option<&str>, now: &str) -> Option<i64>
     }
     let behind = (*times.iter().min()? - parse_time(before?)?).num_minutes();
     (behind < -TOLERANCE).then_some(behind)
+}
+
+/// False when either does not exist yet: a new file overwrites nothing.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
 }
 
 /// Letters and digits that are hard to confuse on paper: no I, L, O or U.
@@ -249,6 +348,7 @@ pub fn from_csv(data: &[u8]) -> Result<Vec<Reading>, String> {
     let known = |r: &Reading| {
         parse_time(&r.time).is_some()
             && ["glucose", "glucose_control"].contains(&r.kind.as_str())
+            && (r.device != "vivachek-ino" || r.raw == if r.kind == "glucose" { "0011" } else { "0022" })
             && r.unit == "mg/dL"
             && r.value.parse::<u16>().is_ok()
     };
@@ -259,10 +359,10 @@ pub fn from_csv(data: &[u8]) -> Result<Vec<Reading>, String> {
 pub fn to_csv(saved: &[Saved]) -> Result<Vec<u8>, String> {
     let mut file = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(vec![]);
     let mut write = |row: Vec<&str>| file.write_record(row).map_err(|_| "No pude preparar el archivo.");
-    write([&FIELDS[..], &["meter_time"]].concat())?;
+    write([&FIELDS[..], &["meter_time", "doubtful_time"]].concat())?;
     for s in saved {
         let r = &s.reading;
-        write(vec![s.time(), &r.kind, &r.value, &r.unit, &r.pulse, &r.device, &r.serial, &r.raw, &r.time])?;
+        write(vec![s.time(), &r.kind, &r.value, &r.unit, &r.pulse, &r.device, &r.serial, &r.raw, if r.device == MANUAL { "" } else { &r.time }, if s.doubtful { "yes" } else { "" }])?;
     }
     file.into_inner().map_err(|_| "No pude preparar el archivo.".into())
 }
@@ -358,8 +458,8 @@ mod tests {
         assert_eq!(store.add(&readings), Ok(0)); // the meter sends the old time again
 
         let csv = String::from_utf8(to_csv(&saved).unwrap()).unwrap();
-        assert!(csv.lines().next().unwrap().ends_with(",raw,meter_time"));
-        assert!(csv.lines().nth(1).unwrap().starts_with("2026-01-01 15:50,") && csv.lines().nth(1).unwrap().ends_with(",2026-01-01 08:00"));
+        assert!(csv.lines().next().unwrap().ends_with(",raw,meter_time,doubtful_time"));
+        assert!(csv.lines().nth(1).unwrap().starts_with("2026-01-01 15:50,") && csv.lines().nth(1).unwrap().ends_with(",2026-01-01 08:00,"));
 
         let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
         assert_eq!(other.merge(&saved), Ok(3));
@@ -376,10 +476,101 @@ mod tests {
         let (path, key) = (folder.path().join("a.db"), "ab".repeat(32));
         let mut store = Store::open(&path, &key).unwrap();
         store.add(&[reading("2026-01-01 08:00", "100")]).unwrap();
-        store.0.execute_batch("DROP TABLE fixed_times; DROP TABLE last_reads").unwrap();
+        store.0.execute_batch("DROP TABLE fixed_times; DROP TABLE doubtful_times; DROP TABLE last_reads").unwrap();
         drop(store);
         assert_eq!(Store::open_read_only(&path, &key).unwrap().all().unwrap().len(), 1);
         assert_eq!(Store::open(&path, &key).unwrap().all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn readings_by_hand_are_checked() {
+        let now = "2026-01-05 14:00";
+        for (value, time, message) in [
+            ("", now, "solo con números"), ("5,6", now, "mmol/L"), ("5.6", now, "mmol/L"), ("-90", now, "solo con números"),
+            ("9", now, "entre 10 y 600"), ("601", now, "entre 10 y 600"),
+            ("100", "2026-01-05 14:01", "todavía no llegó"), ("100", "ayer", "no es válida"),
+        ] {
+            assert!(manual_glucose(value, time, now).unwrap_err().contains(message), "{value} {time}");
+        }
+        for value in ["10", " 100 ", "600"] {
+            let r = manual_glucose(value, now, now).unwrap();
+            assert_eq!((r.value.as_str(), r.unit.as_str(), r.device.as_str()), (value.trim(), "mg/dL", MANUAL));
+        }
+    }
+
+    #[test]
+    fn readings_by_hand_can_be_moved_deleted_copied_and_exported() {
+        let by_hand = |time: &str| manual_glucose("100", time, "2026-01-05 14:00").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
+        let meter = store.insert(&[reading("2026-01-05 08:00", "100")]).unwrap()[0];
+        let hand = store.insert(&[by_hand("2026-01-05 08:00")]).unwrap()[0];
+        assert_eq!(store.add(&[by_hand("2026-01-05 08:00")]), Ok(0)); // already written
+
+        // Once moved, its old time is free and its new time is taken.
+        store.fix_time(hand, Some("2026-01-05 09:00")).unwrap();
+        assert_eq!(store.add(&[by_hand("2026-01-05 09:00")]), Ok(0));
+        assert_eq!(store.add(&[by_hand("2026-01-05 08:00")]), Ok(1));
+        assert!(store.fix_time(hand, Some("2026-01-05 08:00")).unwrap_err().contains("otra igual"));
+        assert!(store.all().unwrap().iter().all(|s| s.fixed.is_none()));
+
+        let saved = store.all().unwrap();
+        let csv = String::from_utf8(to_csv(&saved).unwrap()).unwrap();
+        assert_eq!(csv.matches(",manual,,,,\r\n").count(), 2); // no serial, raw or meter time
+        let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
+        assert_eq!(other.merge(&saved), Ok(3));
+        assert_eq!(other.all().unwrap().iter().filter(|s| s.reading.device == MANUAL).count(), 2);
+
+        assert!(store.delete_manual(meter).unwrap_err().contains("a mano"));
+        store.delete_manual(hand).unwrap();
+        assert_eq!(store.all().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn doubtful_times_are_marked_without_changing_anything() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("a.db"), &"ab".repeat(32)).unwrap();
+        let readings = [
+            reading("2026-01-01 08:00", "100"), reading("2026-01-01 08:00", "100"), reading("2026-01-02 08:00", "110"),
+            reading("2026-01-03 08:00", "120"), manual_glucose("90", "2026-01-01 07:00", "2026-01-05 14:00").unwrap(),
+        ];
+        let ids = store.insert(&readings).unwrap();
+        store.fix_time(ids[2], Some("2026-01-02 15:50")).unwrap();
+        let marked = |store: &Store| store.all().unwrap().iter().filter(|s| s.doubtful).map(|s| s.time().to_string()).collect::<Vec<_>>();
+        let times = |store: &Store| store.all().unwrap().iter().map(|s| (s.time().to_string(), s.reading.clone())).collect::<Vec<_>>();
+        let before = times(&store);
+
+        assert_eq!(store.doubt_until(Some("2026-01-02 08:00")), Ok(2)); // not the corrected, handwritten or later ones
+        assert_eq!(marked(&store), ["2026-01-01 08:00", "2026-01-01 08:00"]);
+        assert_eq!(times(&store), before);
+        store.fix_time(ids[0], Some("2026-01-01 09:00")).unwrap();
+        assert_eq!(marked(&store), ["2026-01-01 08:00"]); // correcting it settles the doubt
+
+        let saved = store.all().unwrap();
+        assert_eq!(String::from_utf8(to_csv(&saved).unwrap()).unwrap().matches(",yes\r\n").count(), 1);
+        let mut other = Store::open(&folder.path().join("b.db"), &"cd".repeat(32)).unwrap();
+        other.merge(&saved).unwrap();
+        assert_eq!(marked(&other), ["2026-01-01 08:00"]);
+
+        assert_eq!(store.doubt_until(None), Ok(0));
+        assert!(marked(&store).is_empty());
+    }
+
+    #[test]
+    fn the_same_file_is_recognized_by_any_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, other) = (folder.path().join("a.db"), folder.path().join("b.db"));
+        std::fs::write(&file, b"a").unwrap();
+        std::fs::write(&other, b"a").unwrap();
+        std::fs::create_dir(folder.path().join("sub")).unwrap();
+        assert!(same_file(&file, &folder.path().join("sub").join("..").join("a.db")));
+        assert!(!same_file(&file, &other));
+        assert!(!same_file(&file, &folder.path().join("new")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, folder.path().join("link")).unwrap();
+            assert!(same_file(&file, &folder.path().join("link")));
+        }
     }
 
     #[test]
@@ -401,6 +592,7 @@ mod tests {
     #[test]
     fn damaged_csv_files_are_rejected() {
         let readings = [reading("2026-01-02 08:00", "110"), reading("2026-01-01 08:00", "100")];
+        let readings = readings.map(|r| Reading { device: "vivachek-ino".into(), ..r });
         let mut file = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(vec![]);
         readings.iter().for_each(|r| file.serialize(r).unwrap());
         let file = file.into_inner().unwrap();
@@ -412,7 +604,7 @@ mod tests {
             }
         }
         let text = String::from_utf8(file).unwrap();
-        for (good, bad) in [("2026-01-02 08:00", "1/2/2026 8:00"), ("110", ""), ("110", "110.0"), ("mg/dL", "mmol/L"), ("glucose", "other")] {
+        for (good, bad) in [("2026-01-02 08:00", "1/2/2026 8:00"), ("110", ""), ("110", "110.0"), ("mg/dL", "mmol/L"), ("glucose", "other"), ("0011", "11")] {
             assert!(from_csv(text.replacen(good, bad, 1).as_bytes()).is_err(), "{bad}");
         }
         assert!(from_csv(b"other,format\n1,2\n").is_err());
