@@ -126,3 +126,12 @@ test("the notebook fits every window", async (t) => {
     assert.ok(extra <= 0, `${width} px wide: ${extra} px do not fit`);
   }
 });
+
+test("the curve never covers the time of the reading", async (t) => {
+  const page = await open(t);
+  for (const [width, height] of [[1180, 820], [1072, 1660], [420, 800]]) {
+    await page.setViewportSize({ width, height });
+    const [time, curve] = [await page.locator(".when").boundingBox(), await page.locator("canvas").boundingBox()];
+    assert.ok(time.y + time.height <= curve.y, `${width} px wide`);
+  }
+});
